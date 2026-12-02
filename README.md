@@ -36,7 +36,7 @@
 | **Click to order visible in the book** (from India) | ~180 ms; the round trip is ~120 ms, almost all network |
 | **Settled on Solana L1** | at the next keeper commit, every 6 hours (trading pauses ~1.2 s), or with a withdrawal; a rollup confirmation is not L1 finality |
 | **Wallet prompts** | one, to derive the trading key; everything after signs silently |
-| **Markets** | TSLA-PERP (Pyth) · OPENAI-, ANTHROPIC-PERP (PreStocks) |
+| **Markets** | TSLA-PERP (Pyth) · OPENAI-, ANTHROPIC-PERP (PreStocks) · SPACEX-PERP (Equinox Index, relisting) |
 | **Accounts delegated per market** | 27: core, 18 book pages, 4 seat shards, 4 event shards |
 | **Rollup cost** | ~90k CU per requote, ~53k CU per taker order |
 
@@ -59,6 +59,7 @@ flowchart LR
   MM["Market maker<br/>quotes, keeper,<br/>reporter"] -- "quotes" --> ER
   MM -- "price posts" --> L1
   PRE["PreStocks"] --> MM
+  IDX["Equinox Index<br/>CoinGecko, every issuer"] --> MM
   MET["Meteora pools"] --> MM
   PYTH["Pyth Lazer"] --> API["Market API"]
   API -- "verified price" --> L1
@@ -68,6 +69,11 @@ flowchart LR
 - **Safe state on Solana.** The USDC vault and the verified price snapshots never leave L1. The keeper commits the rollup's state back to Solana every 6 hours (trading pauses ~1.2 s); a withdrawal commits its own seat shard.
 - **Custody by receipt.** Money moves in through an inbox (deposit 60 on L1, claim 61 in the rollup) and out through an outbox (risk-checked request 62 in the rollup, claim 63 on L1 that pays only the seat owner).
 - **Two price paths, one snapshot.** TSLA uses Ed25519-verified Pyth Lazer updates. Pre-IPO and launched tokens use a named reporter bounded by the program to 0.5% + 0.1% per second (max 10%) per post.
+- **One price from every issuer.** The [Equinox Index](services/index/README.md) reads every issuer's token for a company from CoinGecko, drops stale and outlying prints, and publishes a capped volume-weighted median with its spread and age. SPACEX-PERP is priced by it; the reporter stops instead of posting a degraded or stale index.
+
+### Built from 1 Dec 2026
+
+For the Solana Foundation and CoinGecko hackathons: the Equinox Index service and dashboard (`services/index`), the reporter's index source, the maker standing down while a price walks in or its source is stale, SPACEX-PERP relisted on the index, the terminal's source label and index spread, a keeper that remembers its last commit across restarts and commits every 6 hours instead of 30 minutes (the measured burn was 27 x 0.001 SOL per market per commit), a status that reports what landed instead of `running: true`, and health alerts. Market halt, close-only and teardown (opcodes 68 to 73) were written in October on another branch and only ported in this window; they are not part of the hackathon entry.
 
 ### One order, end to end
 
@@ -136,6 +142,7 @@ npx wrangler deploy --config docs-site/wrangler.jsonc   # deploy the docs site
 | Program tests (needs `target/deploy/equinox.so`) | `cargo test --manifest-path programs/equinox/Cargo.toml` |
 | Market-maker tests | `cd services/market-maker && cargo test` |
 | Script tests | `node --test scripts/*.test.mjs` |
+| Index service tests | `cd services/index && node --test "test/*.test.ts"` |
 | Live end-to-end against production | `npx tsx scripts/e2e/{onboarding,deposit,far-order,close-position,preipo,basket}.mts` |
 
 ## Repository map
@@ -147,6 +154,7 @@ npx wrangler deploy --config docs-site/wrangler.jsonc   # deploy the docs site
 | [`clients/equinox/`](clients/equinox/README.md) | TypeScript instruction builders, PDA derivation, decoders, ABI fixtures. |
 | [`workers/`](workers/README.md) | Market API on Cloudflare Workers and D1: oracle refresh, candles, status, faucet, launches. |
 | [`services/market-maker/`](services/market-maker/README.md) | Rust service: quoting, price reporters, keeper jobs, candles, transaction stream. |
+| [`services/index/`](services/index/README.md) | Equinox Index: one price per company from every issuer's token (CoinGecko), API and dashboard. |
 | [`docs-site/`](docs-site/public/index.html) | The docs website with end-to-end diagrams (static, its own Worker). |
 | [`config/`](config/equinox-deployment.json) | Devnet deployment manifest: the source of truth for markets and addresses. |
 | [`scripts/`](scripts/list-market.sh) | Operator tooling: list markets, name keepers and reporters, end-to-end checks. |
