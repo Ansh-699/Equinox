@@ -241,7 +241,7 @@ sequenceDiagram
   R-->>M: book changed
   M->>R: requote (33) in place
             </script>
-            <figcaption><b>One order.</b> From India the round trip is about 110–130 ms, almost all of it the network hop to Singapore; inside the rollup a transaction lands in a block in under 20 ms (median 8 ms, measured at the market maker). That is a rollup confirmation; settlement to Solana L1 follows at the next commit, every 30 minutes.</figcaption>
+            <figcaption><b>One order.</b> From India the round trip is about 110–130 ms, almost all of it the network hop to Singapore; inside the rollup a transaction lands in a block in under 20 ms (median 8 ms, measured at the market maker). That is a rollup confirmation; settlement to Solana L1 follows at the next commit, every 6 hours.</figcaption>
           </figure>
           <p>Order types: limit and market (IOC), post-only, reduce-only, with a self-trade policy. Replace (33) moves a resting order in one instruction, which is how the market maker requotes without leaving gaps.</p>
         </section>
@@ -340,7 +340,7 @@ sequenceDiagram
   participant R as MagicBlock rollup
   participant V as Magic fee vault
   participant L as Solana L1
-  loop every 30 minutes
+  loop every 6 hours
     K->>R: commit (14): snapshot the market epoch
     R->>R: freeze trading on this market
     R->>L: commit 26 child shards

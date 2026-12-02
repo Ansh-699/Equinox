@@ -117,7 +117,7 @@ than a known exploit; it still gates any market with real collateral. Checks
 **Hypotheses to confirm or falsify in the audit**
 - H1 `initialize_exchange` (`registry.rs`) makes the first signer on a program-owned, correctly sized account the exchange authority. Safe only if account creation and initialization are in one transaction; confirm in the mainnet deploy script, or front-running can capture the exchange.
 - H2 Funding updates stop whenever the snapshot is older than 10 s. Under public-RPC 429s the reporter misses that window, so funding can skip. Measure the funding gap over 24 h on a keyed RPC.
-- H3 Commit cadence (`MM_COMMIT_EVERY_S=1800`) bounds how stale L1 is relative to the rollup; confirm the effect on liquidation and withdrawal checks.
+- H3 Commit cadence (`MM_COMMIT_EVERY_S`, 21600 by default since Dec 2026) bounds how stale L1 is relative to the rollup; confirm the effect on liquidation and withdrawal checks.
 - H4 Reporter economics: the keeper key is also the reporter and tops up cores (`MM_CORE_TOPUP_SOL`). Measured devnet burn was about 0.2 SOL/h but includes core top-ups; measure the real per-market fee burn before sizing a mainnet float.
 
 **Residual risks to accept explicitly**

@@ -52,22 +52,27 @@ Two different clocks:
   TSLA uses Pyth. On a weekend Pyth's last print is the Friday close, the
   program rejects it, and the book stays empty until the US session reopens.
   That is the market calendar, not a failed keeper.
-- MagicBlock auto-commits every delegated market every 30 seconds. That
-  interval is `commit_frequency_ms` on the delegation and is not
-  `MM_COMMIT_EVERY_S`. The keeper's own snapshot commit is separate and is
-  set to 1800 seconds in `/etc/stockstream/mm.env`. Slowing that variable does
-  not cut the burn, and it must not be pushed out toward the 10 second price
-  rule, because it does not refresh the price.
+- The keeper's snapshot commit is the whole commit burn. Measured on 2 Dec in
+  the rollup (`devnet-as`), sampling every core each minute from 18:53 to
+  19:24 UTC: all three cores stayed flat until the 19:18 keeper cycle, then
+  each dropped exactly 27,000,000 lamports. One cycle is 27 transactions (26
+  child shards, then the core), each charging the core 0.001 SOL. Nothing
+  else charged them, so the 30 second `commit_frequency_ms` set at delegation
+  shows no cost here.
 
-Measured on 28 Nov at 14:16 UTC: the keeper held 5.80 SOL. Each core
-received 0.3 SOL roughly every 5.5 hours (about 3.9 SOL/day for three
-markets) plus about 0.28 SOL/day in transaction fees. At that rate the
-balance lasts about 33 hours, until about 23:30 UTC on 29 Nov (early
-morning 30 Nov IST). It covers the 29 Nov submission session and the
-closing ceremony. It does not cover judging that runs into 30 Nov.
+The burn is 0.027 SOL per market per keeper cycle, and the cycle interval
+(`MM_COMMIT_EVERY_S`) is the only lever without a program upgrade: the core
+cannot commit unless all 26 children are in the same snapshot
+(`programs/equinox/src/magicblock.rs`). At 1800 s that is about 3.9 SOL/day
+for three markets; at 21600 s (6 h, now the code default) about 0.32 SOL/day.
+Slowing it does not slow withdrawals, which commit their own seat shard, and
+does not touch prices, which the reporter and the Pyth refresh post directly.
+The periodic commit is a recovery checkpoint for the rest of the rollup state.
 
-Fund the keeper with devnet SOL before judging runs past 30 Nov. Do not
-change `MM_COMMIT_EVERY_S` to save SOL.
+This note used to blame a 30 s MagicBlock auto-commit and say not to change
+`MM_COMMIT_EVERY_S`. The 2 Dec measurement shows that was wrong. For the
+record, on 28 Nov at 14:16 UTC the keeper held 5.80 SOL and each core
+received 0.3 SOL roughly every 5.5 hours at the 1800 s cadence.
 
 - **Latency, measured (2026-11-28).** 554 market-maker transactions sampled from
   `/v1/mm/stream` over 100 s, from a bot about 2 ms from the rollup: send to the
@@ -75,7 +80,8 @@ change `MM_COMMIT_EVERY_S` to save SOL.
   (10 ms slots) p50 8 ms, p90 17 ms, p99 20 ms, max 21 ms. A browser adds its own
   round trip: about 77 ms to the rollup RPC from India on a kept-alive connection, so a
   click to a confirmed order is roughly 110-130 ms. Those are rollup confirmations;
-  settlement to Solana L1 happens at the next commit, every 30 minutes.
+  settlement to Solana L1 happens at the next keeper commit (every 6 hours) or
+  with the trader's own withdrawal, which commits its seat shard.
 
 ## Checks
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluate } from "./health-check.mjs";
 
-const limits = { minSolKeeper: 1, minSolBot: 0.1, maxOracleAgeS: 30, maxPythAgeS: 120, maxTickAgeS: 30, maxCommitAgeS: 5400, skip: [] };
+const limits = { minSolKeeper: 1, minSolBot: 0.1, maxOracleAgeS: 30, maxPythAgeS: 120, maxTickAgeS: 30, maxCommitAgeS: 25200, skip: [] };
 const now = 1_800_000_000_000;
 const healthy = () => ({
   nowMs: now,

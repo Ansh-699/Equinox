@@ -54,7 +54,7 @@ async function main() {
   const limits = {
     minSolKeeper: Number(env.MIN_SOL_KEEPER ?? 1), minSolBot: Number(env.MIN_SOL_BOT ?? 0.1),
     skip: (env.SKIP_MARKETS ?? "").split(",").map((x) => x.trim()).filter(Boolean),
-    maxOracleAgeS: Number(env.MAX_ORACLE_AGE_S ?? 30), maxPythAgeS: Number(env.MAX_PYTH_AGE_S ?? 120), maxTickAgeS: Number(env.MAX_TICK_AGE_S ?? 30), maxCommitAgeS: Number(env.MAX_COMMIT_AGE_S ?? 5400),
+    maxOracleAgeS: Number(env.MAX_ORACLE_AGE_S ?? 30), maxPythAgeS: Number(env.MAX_PYTH_AGE_S ?? 120), maxTickAgeS: Number(env.MAX_TICK_AGE_S ?? 30), maxCommitAgeS: Number(env.MAX_COMMIT_AGE_S ?? 25200),
   };
   const rpcUrl = env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
   const deployment = JSON.parse(fs.readFileSync(new URL("../config/equinox-deployment.json", import.meta.url), "utf8"));

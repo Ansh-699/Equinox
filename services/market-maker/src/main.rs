@@ -6,7 +6,7 @@
 //! - `MM_REGION`: label shown in the terminal (e.g. `SGP1`)
 //! - `MM_TICK_MS`: pause between ticks (default 400)
 //! - `MM_KEEPER_KEYPAIR`: the core's keeper key (opcode 64); enables funding,
-//!   liquidation and commits. `MM_COMMIT_EVERY_S` (default 120) and
+//!   liquidation and commits. `MM_COMMIT_EVERY_S` (default 21600: each cycle costs the core 0.027 SOL) and
 //!   `MM_FUNDING_EVERY_S` (default 3600) pace them. `MM_CORE_MIN_SOL` (0.05)
 //!   and `MM_CORE_TOPUP_SOL` (0.3) keep each core funded for commit fees.
 //! - `EQUINOX_DEPLOYMENT`: deployment JSON path (default: the one compiled in);
@@ -139,7 +139,7 @@ async fn main() -> Result<()> {
             }));
         }
         if env("MM_KEEPER_KEYPAIR").is_some() {
-            let keeper = Arc::new(Keeper::new(&rpc_url, &market, keypair("MM_KEEPER_KEYPAIR")?, state.clone(), paused, seconds("MM_COMMIT_EVERY_S", 120), seconds("MM_FUNDING_EVERY_S", 3_600))?);
+            let keeper = Arc::new(Keeper::new(&rpc_url, &market, keypair("MM_KEEPER_KEYPAIR")?, state.clone(), paused, seconds("MM_COMMIT_EVERY_S", 21_600), seconds("MM_FUNDING_EVERY_S", 3_600))?);
             tracing::info!(market = %market.symbol, keeper = %b58(&keeper.pubkey()), "keeper enabled");
             jobs.push(Box::pin(keeper.run()));
             // Keep the core able to pay commit fees: below 0.05 SOL in the rollup, send 0.3 SOL.
