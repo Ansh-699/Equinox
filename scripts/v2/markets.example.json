@@ -1,0 +1,3 @@
+[
+  { "index": 0, "symbol": "SOL-PERP", "tick": "100", "lot": "1", "imrBps": 1000, "mmrBps": 500, "maxLeverage": 10, "maxOpenInterest": "0" }
+]
