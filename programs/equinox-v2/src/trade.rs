@@ -287,3 +287,45 @@ pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut R
     pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
     Ok(())
 }
+
+/// 13 `ConsumeEvents` (rollup, permissionless crank): `[exchange, market
+/// (w), fill_ring (w), maker user accounts (w)...]`, data `max u8`. Applies
+/// maker fills in order and stops at the first event whose maker account
+/// was not supplied.
+pub fn consume_events(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [exchange, market_view, ring_view, users @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let max = data.u8()?;
+    let state = load_exchange(exchange, program_id)?;
+    let m = market::load_market_mut(market_view, program_id)?;
+    let ring = load_ring(ring_view, program_id, market_view.address(), m)?;
+    let mut done = 0u8;
+    while done < max && ring.head < ring.tail {
+        let event = unsafe { ptr::read_unaligned(event_slot(ring, ring.head)) };
+        let Some(view) = users.iter().find(|u| {
+            bytes(u).get(16..48) == Some(&event.maker[..]) && u.owned_by(program_id)
+        }) else {
+            break;
+        };
+        let account = load_mut::<UserAccount, 2>(view, &[USER_SEED, &event.maker], program_id)?;
+        let index = account.slot_or_open(m.index, m.book_epoch)?;
+        let mut collateral = account.collateral;
+        let pos = &mut account.positions[index];
+        // Reservations from an older epoch were already voided.
+        if pos.book_epoch == event.book_epoch {
+            pos.reserved_margin = pos.reserved_margin.checked_sub(event.reserve_release as i64).ok_or(Error::ArithmeticOverflow)?;
+            if event.order_done != 0 {
+                pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
+            }
+        }
+        void_old_epoch(pos, m)?;
+        let signed = if event.maker_side == BID { event.quantity as i64 } else { -(event.quantity as i64) };
+        settle(pos, &mut collateral, m, signed, event.price, state.maker_fee_bps)?;
+        account.collateral = collateral;
+        ring.head += 1;
+        m.events_consumed += 1;
+        done += 1;
+    }
+    Ok(())
+}
