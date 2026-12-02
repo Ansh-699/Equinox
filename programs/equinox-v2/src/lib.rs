@@ -13,10 +13,12 @@ macro_rules! seeds {
     };
 }
 
+pub mod book;
 pub mod custody;
 pub mod error;
 pub mod exchange;
 pub mod magicblock;
+pub mod market;
 pub mod risk;
 pub mod state;
 
@@ -70,6 +72,10 @@ pub fn process_instruction(
         INIT_SINGLETONS => exchange::init_singletons(program_id, accounts),
         OPEN_ACCOUNT => custody::open_account(program_id, accounts),
         DEPOSIT => custody::deposit(program_id, accounts, data),
+        LIST_MARKET => market::list_market(program_id, accounts, data),
+        SET_MARKET => market::set_market(program_id, accounts, data),
+        CREATE_BOOK => market::create_book(program_id, accounts, data),
+        REINIT_BOOK => market::reinit_book(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
