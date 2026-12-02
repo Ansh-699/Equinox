@@ -87,6 +87,9 @@ pub fn lp_owner() -> Address {
 pub fn insurance_owner() -> Address {
     fund_owner(FUND_INSURANCE, &ID)
 }
+pub fn session(owner: &Address, key: &Address) -> Address {
+    pda(&[SESSION_SEED, owner.as_ref(), key.as_ref()])
+}
 pub fn ring(market: &Address) -> Address {
     pda(&[RING_SEED, market.as_ref()])
 }
@@ -622,6 +625,20 @@ impl Env {
             price = if to > price { (price + step).min(to) } else { (price - step).max(to) };
             self.post_price(market, price);
         }
+    }
+
+    pub fn open_session(&mut self, owner: &Keypair, key: &Address, expires_at: i64, actions: u8) -> Result<TransactionMetadata, String> {
+        let o = owner.pubkey();
+        let mut data = vec![OPEN_SESSION];
+        data.extend_from_slice(key.as_ref());
+        data.extend_from_slice(&expires_at.to_le_bytes());
+        data.push(actions);
+        self.send(ix(data, vec![ws(o), w(session(&o, key)), r(SYSTEM)]), &[owner])
+    }
+
+    pub fn close_session(&mut self, owner: &Keypair, key: &Address) -> Result<TransactionMetadata, String> {
+        let o = owner.pubkey();
+        self.send(ix(vec![CLOSE_SESSION], vec![ws(o), w(session(&o, key))]), &[owner])
     }
 
     pub fn collateral(&self, owner: &Address) -> i64 {

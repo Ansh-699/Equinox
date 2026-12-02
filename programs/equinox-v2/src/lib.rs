@@ -25,6 +25,7 @@ pub mod magicblock;
 pub mod market;
 pub mod oracle;
 pub mod risk;
+pub mod session;
 pub mod state;
 pub mod trade;
 
@@ -62,6 +63,8 @@ pub mod opcode {
     pub const LP_DEPOSIT: u8 = 23;
     pub const LP_REQUEST_REDEEM: u8 = 24;
     pub const LP_REDEEM: u8 = 25;
+    pub const OPEN_SESSION: u8 = 26;
+    pub const CLOSE_SESSION: u8 = 27;
 }
 
 pub fn process_instruction(
@@ -104,6 +107,8 @@ pub fn process_instruction(
         LP_DEPOSIT => lp::lp_deposit(program_id, accounts, data),
         LP_REQUEST_REDEEM => lp::lp_request_redeem(program_id, accounts, data),
         LP_REDEEM => lp::lp_redeem(program_id, accounts),
+        OPEN_SESSION => session::open_session(program_id, accounts, data),
+        CLOSE_SESSION => session::close_session(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }

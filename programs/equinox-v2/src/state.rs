@@ -43,6 +43,7 @@ pub const RING_SEED: &[u8] = b"fills";
 pub const INSURANCE_SEED: &[u8] = b"insurance";
 pub const LP_VAULT_SEED: &[u8] = b"lp-vault";
 pub const LP_CONFIG_SEED: &[u8] = b"lp-config";
+pub const SESSION_SEED: &[u8] = b"session";
 pub const FUND_INSURANCE: u8 = 0;
 pub const FUND_LP_VAULT: u8 = 1;
 
@@ -342,6 +343,26 @@ pub struct LpConfig {
     pub max_position: [u64; MAX_MARKETS],
 }
 
+/// A scoped trading key (L1 only; read in the rollup): `key` may place
+/// and/or cancel orders for `owner`'s account until `expires_at`. It can
+/// never withdraw, and the owner closes it for the rent at any time.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TradingSession {
+    pub disc: [u8; 8],
+    pub version: u8,
+    pub bump: u8,
+    pub actions: u8,
+    pub _pad: [u8; 5],
+    pub owner: [u8; 32],
+    pub key: [u8; 32],
+    pub expires_at: i64,
+    pub _reserved: [u8; 16],
+}
+
+pub const SESSION_PLACE: u8 = 1;
+pub const SESSION_CANCEL: u8 = 2;
+
 pub const BOOK_NODES_PER_PAGE: usize = 115;
 pub const BOOK_PAGES_PER_SIDE: usize = 4;
 pub const BOOK_SLOTS_PER_SIDE: usize = BOOK_NODES_PER_PAGE * BOOK_PAGES_PER_SIDE;
@@ -429,6 +450,9 @@ unsafe impl Layout for Market {
 unsafe impl Layout for LpConfig {
     const DISC: [u8; 8] = *b"EQ2LPCFG";
 }
+unsafe impl Layout for TradingSession {
+    const DISC: [u8; 8] = *b"EQ2SESSN";
+}
 unsafe impl Layout for BookPageHeader {
     const DISC: [u8; 8] = *b"EQ2BOOK_";
     const LEN: usize = BOOK_PAGE_SIZE;
@@ -449,6 +473,7 @@ const _: () = {
     assert!(size_of::<PriceBoard>() == 16 + 56 * MAX_MARKETS);
     assert!(size_of::<Market>() == 256);
     assert!(size_of::<LpConfig>() == 576);
+    assert!(size_of::<TradingSession>() == 104);
     assert!(size_of::<BookPageHeader>() == 64);
     assert!(size_of::<FillEvent>() == 88);
     assert!(size_of::<FillRingHeader>() == 64);
@@ -608,6 +633,16 @@ pub fn create_pda(
     }
     Allocate { account, space: space as u64 }.invoke_signed(signer)?;
     Assign { account, owner: program_id }.invoke_signed(signer)
+}
+
+/// Closes a program account: its lamports go to `destination` and its data
+/// is dropped.
+pub fn close_account(account: &AccountView, destination: &AccountView) -> ProgramResult {
+    let (mut account, mut destination) = (account.clone(), destination.clone());
+    let lamports = destination.lamports().checked_add(account.lamports()).ok_or(Error::ArithmeticOverflow)?;
+    destination.set_lamports(lamports);
+    account.set_lamports(0);
+    account.close()
 }
 
 pub fn now() -> Result<i64, ProgramError> {

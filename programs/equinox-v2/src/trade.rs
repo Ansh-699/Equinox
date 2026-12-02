@@ -51,14 +51,16 @@ pub fn void_old_epoch(pos: &mut Position, market: &mut Market) -> Result<(), Err
     Ok(())
 }
 
-/// Checks who may trade `owner`'s account: the owner itself, or the LP
-/// vault's strategy key with the `LpConfig` as the authority account.
-/// Returns the config when the strategy acts, so its limits apply.
+/// Checks who may trade `owner`'s account for `action`: the owner itself,
+/// a live `TradingSession` of the owner for the signer, or the LP vault's
+/// strategy key with the `LpConfig` as the authority account. Returns the
+/// config when the strategy acts, so its limits apply.
 pub fn authorize<'a>(
     program_id: &Address,
     signer: &AccountView,
     owner: &[u8; 32],
     authority: Option<&'a AccountView>,
+    action: u8,
 ) -> Result<Option<&'a LpConfig>, ProgramError> {
     if !signer.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
@@ -68,6 +70,15 @@ pub fn authorize<'a>(
         return Ok(None);
     }
     let view = authority.ok_or(Error::Unauthorized)?;
+    if bytes(view).get(..8) == Some(&TradingSession::DISC[..]) {
+        // The PDA binds the session to this owner and this signer.
+        let session = load::<TradingSession, 3>(view, &[SESSION_SEED, owner, &key], program_id, false)
+            .map_err(|_| Error::Unauthorized)?;
+        if session.actions & action == 0 || now()? >= session.expires_at {
+            return Err(Error::Unauthorized.into());
+        }
+        return Ok(None);
+    }
     let config = load::<LpConfig, 1>(view, &[LP_CONFIG_SEED], program_id, false).map_err(|_| Error::Unauthorized)?;
     if config.strategy != key || *owner != fund_owner(FUND_LP_VAULT, program_id).to_bytes() {
         return Err(Error::Unauthorized.into());
@@ -165,7 +176,7 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let mut quantity = data.u64()?;
     let client_order_id = data.u64()?;
     let key = cast::<UserAccount>(bytes(user))?.owner;
-    let strategy = authorize(program_id, owner, &key, pages.get(2 * BOOK_PAGES_PER_SIDE))?;
+    let strategy = authorize(program_id, owner, &key, pages.get(2 * BOOK_PAGES_PER_SIDE), SESSION_PLACE)?;
     if side > ASK || kind > POST_ONLY || stp > STP_DECREMENT_TAKE {
         return Err(Error::InvalidInstruction.into());
     }
@@ -325,7 +336,7 @@ pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut R
         return Err(Error::CheckpointInProgress.into());
     }
     let key = cast::<UserAccount>(bytes(user))?.owner;
-    authorize(program_id, owner, &key, pages.get(BOOK_PAGES_PER_SIDE))?;
+    authorize(program_id, owner, &key, pages.get(BOOK_PAGES_PER_SIDE), SESSION_CANCEL)?;
     let account = custody::load_user(program_id, &key, user, receipt, ticket)?;
     let market_key = *market_view.address();
     for (i, page) in pages[..BOOK_PAGES_PER_SIDE].iter().enumerate() {
