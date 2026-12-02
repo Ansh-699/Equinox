@@ -4,9 +4,12 @@ The v2 on-chain engine core: one USDC vault, one cross-margin account per
 user, order books that live only in the MagicBlock rollup, and payouts
 bounded by a global checkpoint. Pinocchio, `no_std`, no allocator.
 
-This crate is part 1 of the v2 engine. Liquidation, insurance and bad debt,
-funding, the LP vault, trading sessions, close paths, the TS client, the v2
-crank and devnet scripts are part 2 (see the end of this file).
+On top of that core: two-sided funding, permissionless partial liquidation
+with an insurance fund and bad-debt cover, an LP vault that backstops
+liquidations, scoped trading sessions, and close paths for every account.
+The TypeScript client is `clients/equinox-v2`, the crank is
+`services/keeper-v2`, and deploy scripts are in `scripts/v2`. Design notes:
+`docs/v2/`.
 
 ## Build and test
 
@@ -16,7 +19,7 @@ cargo build-sbf --manifest-path programs/equinox-v2/Cargo.toml \
   --features bpf-entrypoint --sbf-out-dir target/deploy
 cargo test -p equinox-v2 --lib --test encodings                 # host tests
 cargo test -p equinox-v2 --features runtime-tests               # LiteSVM, needs the .so
-cargo test -p equinox-v2 --features runtime-tests --test runtime_orders -- --nocapture  # prints CU
+cargo test -p equinox-v2 --features runtime-tests --test runtime_cu -- --nocapture  # prints the CU table
 ```
 
 The program id comes from `build.rs`: `EQUINOX_V2_PROGRAM_ID` (base58) if
@@ -51,10 +54,13 @@ also accept the delegation program as owner.
 | `UserAccount` | `"user", owner` | 640 | delegated |
 | `WithdrawTicket` | `"ticket", owner` | 80 | delegated, committed on every request |
 | `Checkpoint` | `"checkpoint"` | 80 | delegated; also the fee payer for commits |
-| `PriceBoard` | `"prices"` | 3,088 | delegated; 64 slots of 48 bytes |
+| `PriceBoard` | `"prices"` | 3,600 | delegated; 64 slots of 56 bytes |
 | `Market` | `"market", index u16 LE` | 256 | delegated; sponsors its book accounts |
 | book page | `"book", market, side u8, page u8` | 10,184 | rollup only (ephemeral) |
 | fill ring | `"fills", market` | 9,920 | rollup only (ephemeral) |
+| `LpConfig` | `"lp-config"` | 576 | L1 only; read in the rollup |
+| `TradingSession` | `"session", owner, key` | 104 | L1 only; read in the rollup |
+| insurance / LP vault | `UserAccount` of owner `fund_owner(kind)` = PDA `"insurance"` / `"lp-vault"` | 640 | delegated like any user |
 
 Field-level layouts are in `src/state.rs` (`repr(C)`, sizes asserted at
 compile time). Notable fields:
@@ -65,12 +71,19 @@ compile time). Notable fields:
   `withdraw_debited_total`, and the checkpoint record `ckpt_id`,
   `ckpt_limit`, `ckpt_deposits`, then 8 `Position` slots of 64 bytes
   (`market u16, flags, book_epoch u32, open_orders u32, base i64, entry i64,
-  reserved_margin i64, funding_index i64 (part 2), ckpt_seen u64`).
-* `Market`: `mode` (0 active, 1 reduce-only, 2 halted), `checkpoint_lock`,
+  reserved_margin i64, funding_index i64, ckpt_seen u64, open_lots u64`),
+  then `lp_shares`, `lp_redeem_shares`, `lp_redeem_at` and `flags`
+  (`USER_DIRTY`: collateral moved outside the slots, so the next checkpoint
+  must include the account).
+* `Market`: `mode` (0 active, 1 reduce-only, 2 halted, 3 closing), `checkpoint_lock`,
   `book_kind`, `index`, `book_epoch`, `needs_count`, `ckpt_remaining`,
   initial/maintenance margin bps, `max_leverage`, tick, lot, open-interest
   cap and both sides, `order_sequence`, `events_pushed`, `events_consumed`,
-  `fees_accrued`, `last_trade_price`, 64 bytes reserved for funding.
+  `fees_accrued`, `last_trade_price`, `funding_index`,
+  `funding_updated_at`, `funding_premium_bps`.
+* `Exchange.closed_markets`: bit `i` set once market `i` is closed.
+* `Checkpoint`: `dirty_users` (accounts flagged `USER_DIRTY`) and
+  `dirty_remaining` (still owed by the running checkpoint).
 * Book node (88 bytes): leaf `{tag, side, key_hi, key_lo (sequence),
   quantity, client_order_id, owner [32], reserve, price}`; 115 nodes per
   page, 4 pages per side, handles side-global, allocator in page 0.
@@ -105,7 +118,25 @@ First data byte. Integers are little-endian. `(s)` signer, `(w)` writable.
 | 16 | FinishCheckpoint | rollup | keeper (s), exchange, checkpoint (w), price_board (w), every market (w), + magic_context, fee_vault, magic_program in rollup mode | |
 | 17 | RequestWithdrawal | rollup | owner (s), exchange, user (w), receipt, ticket (w), price_board, checkpoint (w), owner_token, + magic_context, fee_vault, magic_program in rollup mode | amount u64 |
 | 18 | PayWithdrawal | L1 | exchange, receipt (w), user, ticket, checkpoint, vault (w), vault_authority, owner_token (w), token_program, (trailing accounts ignored) | |
-| 19-31 | reserved for part 2 | | | |
+| 19 | UpdateFunding | rollup, anyone | exchange, market (w), price_board (w), bid pages x4, ask pages x4 | |
+| 20 | OpenFund | L1, admin | admin (s,w), exchange, receipt (w), user (w), ticket (w), system, + delegation tails | kind u8 (0 insurance, 1 LP vault) |
+| 21 | Liquidate | rollup, anyone | liquidator (s), exchange, checkpoint (w), price_board, market (w), ring (w), target user (w), target receipt, target ticket, liquidator user (w), insurance user (w), bid pages (w) x4, ask pages (w) x4, [LP vault user (w)] | |
+| 22 | SetLpConfig | L1, admin | admin (s,w), exchange, lp_config (w), system | strategy [32], band_bps u16 (<= 1000), redeem_delay i64, market u16 (0xFFFF none), max_position u64 |
+| 23 | LpDeposit | rollup | owner (s), exchange, user (w), receipt, ticket, LP vault user (w), price_board, checkpoint (w) | amount u64 |
+| 24 | LpRequestRedeem | rollup | owner (s), exchange, user (w), receipt, ticket | shares u64 |
+| 25 | LpRedeem | rollup | owner (s), exchange, lp_config, user (w), receipt, ticket, LP vault user (w), price_board, checkpoint (w) | |
+| 26 | OpenSession | L1 | owner (s,w), session (w), system | key [32], expires_at i64 (at most 7 days ahead), actions u8 (1 place, 2 cancel) |
+| 27 | CloseSession | L1 | owner (s,w), session (w) | |
+| 28 | ReleaseAccount | rollup | owner (s), exchange, user (w), receipt, ticket (w), checkpoint (w), + magic_context, fee_vault, magic_program in rollup mode | |
+| 29 | CloseAccount | L1 | owner (s,w), exchange, receipt (w), user (w), ticket (w), vault (w), vault_authority, owner_token (w), token_program | |
+| 30 | CloseBooks | rollup, admin | admin (s,w), exchange, market (w), price_board (w), checkpoint (w), magic_vault, bid pages (w) x4, ask pages (w) x4, ring (w), + magic_context, fee_vault, magic_program in rollup mode | |
+| 31 | CloseMarket | L1, admin | admin (s,w), exchange (w), market (w) | |
+| - | undelegate callback | L1, delegation program | account (w), buffer (s), payer (s,w), system | `[196, 28, 41, 206, 48, 37, 51, 167]` + borsh seeds |
+
+`PlaceOrder` and `CancelOrder` take one optional account after the pages:
+the `TradingSession` of `(owner, signer)` or the `LpConfig` when the
+signer is not the owner. The user account is named by its own `owner`
+field, so a session key or the LP strategy can trade it.
 
 A delegation tail is `[buffer, delegation_record, delegation_metadata,
 delegation_program, this_program]` for the account being created.
@@ -170,6 +201,51 @@ min(ticket.requested_total, user.ckpt_limit + receipt.deposited_total - user.ckp
 into the owner's associated token account only, and refuses while the
 user's committed `ckpt_id` is above the committed `Checkpoint.complete_id`.
 
+**Funding.** `UpdateFunding` prices the market at the median of book mid,
+index and last trade, takes the premium over the index in bps, clamps it to
++-100 bps per 8 h, and moves `funding_index` by
+`index * premium * elapsed / (10000 * 28800)` (elapsed capped at 1 h,
+scaled by 1e6). Both directions: when the premium is negative, shorts pay.
+Positions settle `base * (index_now - index_entry) / 1e6` into collateral
+on every fill (payers round up, receivers down; the vault keeps the dust),
+and health counts unsettled funding. It refuses while fills wait in the
+ring, so both sides of a trade are funded from the same index.
+
+**Liquidation.** Anyone may liquidate an account whose equity, with the
+market at that median price, is below maintenance margin. Its orders in the
+market are cancelled and half its position (at least one lot) is closed
+against book orders within `index +- maintenance/2`; the rest goes to the
+LP vault at the band edge if it was passed and the vault stays at initial
+margin. The fee is 1% of closed notional at the index, capped at what the
+account still holds, half to the liquidator and half to insurance. An
+account left flat with negative collateral is covered by insurance, then by
+the vault's free collateral; any rest stays as a visible deficit. There is
+no auto-deleveraging.
+
+**LP vault.** A program-owned user account whose owner is an off-curve PDA,
+so it can never withdraw. Deposits mint shares at NAV (equity over issued
+shares; 1:1 when none are issued) from the depositor's free collateral.
+Redemptions wait `redeem_delay` after the request, need a fresh price, and
+pay at most the vault's free collateral. The configured strategy key may
+place and cancel for the vault only within `band_bps` of the index and
+under each market's `max_position` (gross position plus resting lots, so a
+resting reducing order at the cap is refused too; reduce with IOC).
+
+**Sessions.** The wallet opens `["session", owner, key]` for up to 7 days
+with place and/or cancel rights. The PDA binds both keys. Nothing else
+accepts a session: withdrawals and LP moves check the owner's signature.
+
+**Closing.** An account that is flat, empty, clean and fully paid is
+released from the rollup (`ReleaseAccount`: commit and undelegate the user
+account and ticket), then `CloseAccount` on L1 pays back deposits the
+rollup never credited and closes receipt, user account and ticket to the
+owner. A market is halted, checkpointed with zero open interest, then
+`CloseBooks` raises the epoch, closes the pages and ring (ephemeral close
+refunds the market's sponsorship) and undelegates the market, and
+`CloseMarket` closes it on L1 and sets its bit in `closed_markets`.
+Checkpoints skip closed markets, and a checkpoint drops a user's slot of a
+closed market.
+
 ## Invariants
 
 1. Only `Deposit` and `PayWithdrawal` move USDC. Nothing about a balance
@@ -188,21 +264,41 @@ user's committed `ckpt_id` is above the committed `Checkpoint.complete_id`.
 
 ## Measurements (LiteSVM, local mode)
 
+From `runtime_cu.rs` (`--nocapture`):
+
 | Instruction | CU |
 | --- | --- |
-| PlaceOrder resting, no fill | 6,999 |
-| PlaceOrder, 1 fill | 8,252 |
-| PlaceOrder, 2 fills | 10,465 |
-| PlaceOrder, 4 fills | 15,090 |
-| ConsumeEvents, 1 event | 1,911 |
-| ConsumeEvents, 8 events | 9,297 |
-| PayWithdrawal | 4,223 and 5,723 in two runs (the owner's ATA bump search varies with the key) |
-| FinishCheckpoint, 1 market | 1,186 |
+| Deposit | 1,773 |
+| PlaceOrder, rests | 6,013 |
+| PlaceOrder, 1 fill | 8,896 |
+| PlaceOrder via session, rests | 7,752 |
+| CancelOrder | 4,047 |
+| ConsumeEvents, 1 event | 2,247 |
+| UpdateFunding | 3,489 |
+| Liquidate (2 lots into the book, 3 to the vault) | 21,225 |
+| BeginCheckpoint, 1 market | 968 |
+| CheckpointUser, 1 slot | 3,841 |
+| FinishCheckpoint, 1 market | 1,199 |
+| RequestWithdrawal | 3,628 |
+| PayWithdrawal | 5,713 |
+| LpDeposit | 3,952 |
+| LpRequestRedeem | 1,236 |
+| OpenSession | 3,251 |
+| CloseSession | 379 |
+| ReleaseAccount | 1,621 |
+| CloseAccount, pays back a deposit | 3,918 |
+| CloseBooks, 8 pages and the ring | 26,272 |
+| CloseMarket | 597 |
 
-Local mode makes no Magic program CPIs, so `CheckpointUser`,
-`FinishCheckpoint` and `RequestWithdrawal` cost more in the rollup; that is
-not measured here. Release binary: 119,056 bytes
-(`target/deploy/equinox_v2.so`).
+Earlier `runtime_orders` figures (part 1): resting 6,999, fills 1/2/4 at
+8,252 / 10,465 / 15,090, ConsumeEvents 8 events 9,297. PayWithdrawal varies
+by about 1,500 CU with the owner's ATA bump search.
+
+Local mode makes no Magic program CPIs, so everything that commits or
+undelegates (`CheckpointUser`, `FinishCheckpoint`, `RequestWithdrawal`,
+`ReleaseAccount`, `CloseBooks`) costs more in the rollup; that is
+unmeasured. Release binary: 179,952 bytes (`target/deploy/equinox_v2.so`),
+up from 119,056 for part 1.
 
 ## Known gaps and assumptions
 
@@ -220,18 +316,10 @@ not measured here. Release binary: 119,056 bytes
   anyone.
 * `commit_frequency_ms` is `u32::MAX`: the program commits explicitly.
 * `InitExchange` is first-come: deploy and initialise in one script.
-* Negative collateral (bad debt) is possible from price moves; nothing
-  liquidates yet.
-
-## Part 2 adds
-
-* Liquidation at maintenance margin, insurance fund (`Exchange.insurance_balance`)
-  and bad-debt socialisation.
-* Funding (`Market._funding_reserved`, `Position.funding_index`).
-* LP vault, trading sessions, close paths and the undelegate callback
-  (delegation program discriminator `[196, 28, 41, 206, 48, 37, 51, 167]`).
-* The withdrawal fee (`Exchange.withdraw_fee`) charged to cover the L1
-  action.
-* TS client, v2 crank (consume events, checkpoints, price posts), devnet
-  scripts.
-* Opcodes 19-31.
+* Bad debt beyond insurance and the LP vault's free collateral stays on
+  the account; there is no auto-deleveraging or socialised loss.
+* `Exchange.withdraw_fee` and `insurance_balance` are reserved and unused:
+  the L1 payout action is paid from the checkpoint escrow, and insurance is
+  a user account.
+* A released account cannot be delegated again: release is the first step
+  of closing.
