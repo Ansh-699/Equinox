@@ -162,3 +162,4 @@ if (command === "ledger") {
 } else {
   throw new Error("usage: ledger | mode <0|1|2> [--rollup] | settle | fees|insurance <amount|all> | close-market | close-receipts <keypair> | close-lookup");
 }
+process.exit(0); // an open RPC websocket would keep node alive
