@@ -1,0 +1,227 @@
+# Equinox v2 runbook
+
+Every script in `scripts/v2/` prints what it would send and sends nothing
+unless given `--send`. Run each command once without `--send`, read the
+output, then repeat it with `--send`. Common options: `--l1 devnet|localnet|<url>`,
+`--er er-devnet|er-local|<url>`, `--keypair <path>` (default
+`~/.config/solana/id.json`), `--validator <rollup identity>` (rollup mode;
+without it everything runs in local mode).
+
+The devnet rollup used below is `https://devnet-as.magicblock.app`; its
+identity is whatever `getIdentity` returns there
+(`MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57` on 2026-12-03):
+
+```sh
+curl -s https://devnet-as.magicblock.app -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getIdentity"}'
+```
+
+## Deploy
+
+```sh
+npm run build:equinox-v2                      # target/deploy/equinox_v2.so
+node scripts/v2/deploy.mjs --l1 devnet        # size, rent, payer balance, the exact command
+node scripts/v2/deploy.mjs --l1 devnet --send
+```
+
+The program keypair stays outside the repository at
+`~/.config/solana/equinox-v2-program.json`; the program id is
+`CyMyBKkjLAxMQ83keByHf1K8WFWf8DvR2qLmFKCjuyNZ`. The 179,952-byte build locks
+0.464 SOL on devnet and 0.915 SOL on mainnet (cost.md). A first deploy also
+holds a write buffer of about the same size until it completes; a failed
+deploy leaves it to recover with `solana program close --buffers`.
+
+## Initialise the exchange
+
+`InitExchange` is first-come, so run this straight after the deploy:
+
+```sh
+node scripts/v2/init-exchange.mjs --l1 devnet --mint <USDC mint> \
+  --validator MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57 \
+  --keeper <keeper key> --reporter <reporter key> --send
+```
+
+This sends `InitExchange`, `InitSingletons` (creates and delegates the
+checkpoint and the price board), `SetRoles`, and `OpenFund` for insurance
+and the LP vault. The LP strategy is set later with `SetLpConfig`.
+
+## List a market
+
+1. Describe it in a JSON file like `scripts/v2/markets.example.json`
+   (`index`, `symbol`, `tick`, `lot`, `imrBps`, `mmrBps`, `maxLeverage`,
+   `maxOpenInterest`; `0` means no cap).
+2. Create it on L1 (it is delegated in the same transaction):
+   ```sh
+   node scripts/v2/list-markets.mjs --markets markets.json --validator <identity> --send
+   ```
+3. Check the delegation, read-only. Every line must say `delegated` and
+   `present`; the rollup clones an account on first use, so give it a few
+   seconds:
+   ```sh
+   node scripts/v2/delegate.mjs --markets markets.json
+   ```
+   There is no separate delegate step: the program delegates each account
+   when it creates it.
+4. Create its book in the rollup (8 pages and a fill ring, sponsored by the
+   market) and set it active:
+   ```sh
+   node scripts/v2/init-books.mjs --markets markets.json --send
+   ```
+5. Add it to the keeper's `MARKETS_JSON` and restart the keeper.
+
+## Run the keeper
+
+See `services/keeper-v2/README.md`. Devnet:
+
+```sh
+ER_RPC_URL=https://devnet-as.magicblock.app VALIDATOR=<identity> \
+KEEPER_KEYPAIR=<keeper keypair> INDEX_URL=<index service URL> \
+MARKETS_JSON='[{"index":0,"symbol":"SOL-PERP","scale":1000000,"maxQuoteAgeSeconds":5}]' \
+node services/keeper-v2/src/keeper.ts --send
+curl -s 127.0.0.1:8787/status    # 200 while prices land, 503 after 30 s without one
+```
+
+The keeper's own wallet also needs an opened user account
+(`OpenAccount`) to receive liquidation rewards.
+
+## Checkpoint
+
+The keeper checkpoints on its own: when something changed and a
+withdrawal waits, every `CHECKPOINT_CADENCE_SECONDS` while anything
+changed, or when the unchecked notional passes
+`CHECKPOINT_NOTIONAL_AT_RISK`. Pick the cadence from the commit-fee table
+in cost.md; 60 s is a devnet value.
+
+To force one now, run the keeper once with a zero cadence and stop it after
+`/status` shows a fresh `finishCheckpoint`:
+
+```sh
+CHECKPOINT_CADENCE_SECONDS=0 ... node services/keeper-v2/src/keeper.ts --send
+```
+
+A checkpoint found half done (begun, not finished) is resumed: the keeper
+sends `CheckpointUser` for the accounts still owed and then finishes.
+Checkpoints refuse to begin while fills are unconsumed; the keeper consumes
+them first.
+
+## Recover from a rollup reset
+
+Signs: the rollup's slot goes backwards (`spike-ephemeral.mjs --check`
+says so), accounts read older than what the keeper last saw, or book
+pages are missing.
+
+1. Stop the keeper and the market maker.
+2. See what survived, read-only:
+   ```sh
+   node scripts/v2/delegate.mjs --markets markets.json
+   node scripts/v2/spike-ephemeral.mjs --check --markets markets.json
+   ```
+3. Move every market to a new book epoch and recreate missing pages, with
+   the keeper key. `ReinitBook` voids every order and reservation from
+   older epochs; it refuses while maker fills are unconsumed, in which case
+   start the keeper for one tick first.
+   ```sh
+   node scripts/v2/init-books.mjs --markets markets.json --reinit --keypair <keeper keypair> --send
+   ```
+   `SetMarket` at the end of that script needs the admin key: rerun without
+   `--reinit` as the admin if the keeper is not the admin.
+4. Start the keeper. It resumes or starts a checkpoint; each account's first
+   rollup touch re-debits withdrawals its committed ticket has.
+5. Withdrawals whose L1 payout did not happen can be paid by anyone,
+   once per ticket:
+   ```sh
+   node scripts/v2/pay-withdrawal.mjs --owner <wallet> --mint <mint> --send
+   ```
+6. Known limit (architecture.md): if the reset dropped a checkpoint after
+   some user records landed, those users hold newer state than their
+   counterparties. Payouts stay capped per user; reconcile by hand before
+   reopening.
+
+## Close a v2 market or account
+
+Market (admin key):
+
+```sh
+node scripts/v2/close.mjs mode <index> 3 --markets markets.json --send   # Closing: no new orders
+#   ...positions go to zero; the keeper checkpoints...
+node scripts/v2/spike-ephemeral.mjs --refund --index <index> --validator <identity> --send
+#   CloseBooks: pages and ring close, their sponsorship returns to the market,
+#   the market is committed and undelegated; prints the refund
+node scripts/v2/close.mjs market <index> --send                          # L1: the market's rent back
+```
+
+`close.mjs books <index>` is the same `CloseBooks` without the refund
+report.
+
+Account (trader key; flat, no orders, nothing owed):
+
+```sh
+node scripts/v2/close.mjs release --validator <identity> --send   # rollup: commit and undelegate
+node scripts/v2/close.mjs account --mint <mint> --send            # L1: uncredited deposits and all rent back
+```
+
+## Close the v1 markets
+
+v1 markets are closed with the index lane's teardown opcodes 68 to 72 and
+its script `scripts/v3-teardown.ts` (branch `overhaul/v2-index`; bundle it
+as its header says). Per market, with `V3_LIFECYCLE_STATE_PATH` pointing at
+the market's state file:
+
+```sh
+node v3-teardown.mjs ledger                 # SOL held before
+node v3-teardown.mjs mode 1 --rollup        # close-only: reduce-only orders, withdrawals continue
+#   ...traders close and withdraw...
+node v3-teardown.mjs mode 2 --rollup        # halted
+node v3-teardown.mjs settle                 # settle flat seats, losers first
+node scripts/v3-sharded-commit.mjs undelegate   # back to L1 (burns the delegation deposit)
+node v3-teardown.mjs fees all
+node v3-teardown.mjs insurance all
+node v3-teardown.mjs close-market           # closes the market; vault leftovers and rent to the authority
+node v3-teardown.mjs close-receipts <trader keypair>   # each trader, for their receipts
+node v3-teardown.mjs close-lookup           # twice: deactivate, then close after cool-down
+node v3-teardown.mjs ledger                 # SOL held after
+```
+
+Then point traders at v2: they deposit again there. Nothing migrates
+balances between v1 and v2 on chain.
+
+## Spikes (devnet, spend SOL, user-run)
+
+(a) Ephemeral books over time and restarts:
+
+```sh
+node scripts/v2/spike-ephemeral.mjs --record --markets markets.json --state ~/eqv2-books.json
+# 24 h later, and again after any rollup restart:
+node scripts/v2/spike-ephemeral.mjs --check  --markets markets.json --state ~/eqv2-books.json
+```
+
+The 10 MiB size ceiling is from the validator source; only a program can
+create an ephemeral account, so it is not probed.
+
+(b) A post-commit action that fails (a trader with an open delegated
+account and free collateral, who closes their L1 token account first):
+
+```sh
+node scripts/v2/spike-failed-action.mjs --mint <mint> --amount 1000000 \
+  --keypair <trader keypair> --validator <identity> [--sink <token account>] --send
+```
+
+It prints whether the commit landed although the payout failed. Then
+recreate the token account and send `pay-withdrawal.mjs`.
+
+## Local rollup
+
+Both validators ship in the `@magicblock-labs/ephemeral-validator` npm
+package (2.0.3 here):
+
+```sh
+mb-test-validator --reset --ledger /path/ledger \
+  --bpf-program CyMyBKkjLAxMQ83keByHf1K8WFWf8DvR2qLmFKCjuyNZ target/deploy/equinox_v2.so
+ephemeral-validator --remotes http://127.0.0.1:8899 --remotes ws://127.0.0.1:8900 -l 127.0.0.1:7799
+node scripts/v2/local-e2e.mjs --send --out /tmp/equinox-v2-e2e.json
+```
+
+`local-e2e.mjs` creates a mint and two funded traders, lists a market,
+trades, checkpoints and withdraws, and writes every step's latency and fee.
+The ephemeral validator needs several GB of free disk at start-up (cost.md
+explains the failed attempt on the dev machine).

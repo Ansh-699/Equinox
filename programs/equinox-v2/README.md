@@ -307,7 +307,7 @@ up from 119,056 for part 1.
   some user records landed, those users carry a newer state than the
   markets they traded with (their counterparties are rolled back). The
   payout cap still bounds each user by its own record, but the books of the
-  two sides can disagree until part 2 adds a reconciliation path.
+  two sides can disagree; there is no automatic reconciliation path.
 * Whether ephemeral accounts survive a rollup restart is unknown; the epoch
   rule makes either outcome safe for balances, at the cost of resting
   orders.
