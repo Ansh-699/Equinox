@@ -1,0 +1,13 @@
+{
+  "name": "equinox-index",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One price per company from every issuer's token on CoinGecko, for Equinox perps",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "license": "Apache-2.0"
+}

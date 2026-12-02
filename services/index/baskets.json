@@ -1,0 +1,108 @@
+{
+  "SPACEX": {
+    "symbol": "SPACEX-PERP",
+    "name": "SpaceX",
+    "index": "listed",
+    "baskets": {
+      "listed": {
+        "label": "Listed stock tokens",
+        "weightCap": 0.3,
+        "quorum": 4,
+        "maxAgeS": 900,
+        "issuers": [
+          { "id": "spacex-xstocks", "issuer": "xStocks", "unit": 1 },
+          { "id": "spacex-bstocks-tokenized-stock", "issuer": "bStocks", "unit": 1 },
+          { "id": "spacex-ondo-tokenized-stock", "issuer": "Ondo", "unit": 1 },
+          { "id": "spacex-robinhood-tokenized-stock", "issuer": "Robinhood", "unit": 1 },
+          { "id": "spacex-backpack-securities", "issuer": "Backpack", "unit": 1 },
+          { "id": "spacex-reality-protocol", "issuer": "Reality", "unit": 1 }
+        ]
+      },
+      "locked": {
+        "label": "Pre-IPO wrappers",
+        "weightCap": 0.6,
+        "quorum": 2,
+        "maxAgeS": 3600,
+        "issuers": [
+          { "id": "spacex-republic-pre-ipo", "issuer": "Republic", "unit": 1 },
+          { "id": "spacex-prestocks-2", "issuer": "PreStocks", "unit": 1 }
+        ]
+      }
+    },
+    "notes": ["tessera-spacex-tokenized-share (about $541 on Dec 2) is left out: its share-to-token unit is unknown."]
+  },
+  "ANTHROPIC": {
+    "symbol": "ANTHROPIC-PERP",
+    "name": "Anthropic",
+    "index": "conversion",
+    "baskets": {
+      "listed": {
+        "label": "Listed stock tokens",
+        "weightCap": 0.3,
+        "quorum": 3,
+        "maxAgeS": 900,
+        "issuers": [
+          { "id": "anthropic-xstock", "issuer": "xStocks", "unit": 1 },
+          { "id": "anthropic-bstocks-tokenized-stock", "issuer": "bStocks", "unit": 1 },
+          { "id": "anthropic-ondo-tokenized-stock", "issuer": "Ondo", "unit": 1 },
+          { "id": "anthropic-eqx-tokenized-stock", "issuer": "EQX", "unit": 1 },
+          { "id": "anthropic-pbc-robinhood-token", "issuer": "Robinhood", "unit": 1 }
+        ]
+      },
+      "locked": {
+        "label": "Locked shares (PreStocks)",
+        "weightCap": 1,
+        "quorum": 1,
+        "maxAgeS": 3600,
+        "issuers": [
+          { "id": "anthropic-prestocks-2", "issuer": "PreStocks", "unit": 1, "unitUnverified": "CoinGecko shows an all-time high of $1,408 against about $76 now: a unit change or a bad print" }
+        ]
+      }
+    },
+    "conversion": { "from": "locked", "to": "listed", "start": "2027-04-27T00:00:00Z", "end": "2027-05-27T00:00:00Z" },
+    "notes": ["PreStocks Anthropic is a claim on locked shares that converts 1:1 when the lockup ends (about 27 May 2027, prestocks.com/anthropic). The index tracks the locked claim and ramps to the listed basket over the last 30 days."]
+  },
+  "OPENAI": {
+    "symbol": "OPENAI-PERP",
+    "name": "OpenAI",
+    "index": "locked",
+    "baskets": {
+      "locked": {
+        "label": "Pre-IPO wrappers",
+        "weightCap": 0.35,
+        "quorum": 3,
+        "maxAgeS": 3600,
+        "issuers": [
+          { "id": "openai-republic-pre-ipo", "issuer": "Republic", "unit": 1 },
+          { "id": "openai-ondo-private-market-note", "issuer": "Ondo", "unit": 1 },
+          { "id": "openai-prestocks-2", "issuer": "PreStocks", "unit": 1 },
+          { "id": "openai-tessera-pre-ipo", "issuer": "Tessera", "unit": 1 },
+          { "id": "openai-gate-pre-ipo", "issuer": "Gate", "unit": 1 }
+        ]
+      }
+    },
+    "notes": ["Five wrappers with different legal structures: their spread is real uncertainty, published as the index spread."]
+  },
+  "TSLA": {
+    "symbol": "TSLA-PERP",
+    "name": "Tesla",
+    "index": "listed",
+    "baskets": {
+      "listed": {
+        "label": "Listed stock tokens",
+        "weightCap": 0.3,
+        "quorum": 4,
+        "maxAgeS": 900,
+        "issuers": [
+          { "id": "tesla-xstock", "issuer": "xStocks", "unit": 1 },
+          { "id": "tesla-ondo-tokenized-stock", "issuer": "Ondo", "unit": 1 },
+          { "id": "tesla-bstocks-tokenized-stock", "issuer": "bStocks", "unit": 1 },
+          { "id": "tesla-robinhood-tokenized-stock", "issuer": "Robinhood", "unit": 1 },
+          { "id": "tesla-backpack-securities", "issuer": "Backpack", "unit": 1 },
+          { "id": "tesla-rstock-2", "issuer": "Reality", "unit": 1 }
+        ]
+      }
+    },
+    "notes": ["TSLA-PERP is priced by Pyth; this basket is shown beside it for comparison only."]
+  }
+}

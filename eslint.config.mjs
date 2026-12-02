@@ -12,6 +12,7 @@ export default defineConfig([
     "client/**",
     "keepers/**",
     "tests/**",
-    "workers/**"
+    "workers/**",
+    "services/**"
   ])
 ]);

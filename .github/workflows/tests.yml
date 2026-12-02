@@ -16,6 +16,8 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: node --test scripts/*.test.mjs
+      - run: node --test "test/*.test.ts"
+        working-directory: services/index
       - run: npm ci && npm test
         working-directory: workers
 
