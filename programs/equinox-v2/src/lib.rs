@@ -22,6 +22,7 @@ pub mod market;
 pub mod oracle;
 pub mod risk;
 pub mod state;
+pub mod trade;
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
@@ -78,6 +79,8 @@ pub fn process_instruction(
         CREATE_BOOK => market::create_book(program_id, accounts, data),
         REINIT_BOOK => market::reinit_book(program_id, accounts),
         POST_PRICE => oracle::post_price(program_id, accounts, data),
+        PLACE_ORDER => trade::place_order(program_id, accounts, data),
+        CANCEL_ORDER => trade::cancel_order(program_id, accounts, data),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }

@@ -1,0 +1,289 @@
+//! Orders and matching (rollup). Taker fills settle into the taker's
+//! account at once; maker fills go into the market's fill ring and
+//! `consume_events` applies them to maker accounts (OpenBook v2's model).
+
+use core::ptr;
+
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
+
+use crate::{
+    book::{order_key, BookSide, Leaf, ASK, BID, TAG_LEAF},
+    custody,
+    error::Error,
+    market::{self, check_pages, event_slot, load_ring},
+    risk,
+    state::*,
+    Reader,
+};
+
+pub const LIMIT: u8 = 0;
+pub const IMMEDIATE_OR_CANCEL: u8 = 1;
+pub const POST_ONLY: u8 = 2;
+
+/// Self-trade behaviour, as v1 `SelfTradeBehavior`.
+pub const STP_ABORT: u8 = 0;
+/// Remove the resting own order and keep matching.
+pub const STP_CANCEL_PROVIDE: u8 = 1;
+/// Shrink the taker by the own order's size and stop: the rest never rests.
+pub const STP_DECREMENT_TAKE: u8 = 2;
+
+pub const MAX_FILLS: usize = 8;
+
+/// Marks a slot changed since the last checkpoint, counting it in the
+/// market's `needs_count` the first time it starts to need one.
+pub fn mark_dirty(pos: &mut Position, market: &mut Market) -> Result<(), Error> {
+    if !pos.needs_checkpoint() {
+        market.needs_count = market.needs_count.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+    }
+    pos.flags |= POSITION_DIRTY;
+    Ok(())
+}
+
+/// Drops reservations made under an older book epoch.
+pub fn void_old_epoch(pos: &mut Position, market: &mut Market) -> Result<(), Error> {
+    if pos.book_epoch != market.book_epoch {
+        mark_dirty(pos, market)?;
+        pos.reserved_margin = 0;
+        pos.open_orders = 0;
+        pos.book_epoch = market.book_epoch;
+    }
+    Ok(())
+}
+
+/// Applies a fill to one party and keeps the market's open interest.
+fn settle(pos: &mut Position, collateral: &mut i64, market: &mut Market, quantity: i64, price: i64, fee_bps: u16) -> Result<(), Error> {
+    mark_dirty(pos, market)?;
+    let before = pos.base;
+    risk::apply_fill(pos, collateral, quantity, price)?;
+    let fee = risk::to_i64(risk::fee(risk::notional(quantity, price)?, fee_bps)?)?;
+    *collateral = collateral.checked_sub(fee).ok_or(Error::ArithmeticOverflow)?;
+    market.fees_accrued = market.fees_accrued.checked_add(fee).ok_or(Error::ArithmeticOverflow)?;
+    let long = |b: i64| b.max(0) as i128;
+    let short = |b: i64| (-(b as i128)).max(0);
+    market.open_interest_long = u64::try_from(market.open_interest_long as i128 + long(pos.base) - long(before))
+        .map_err(|_| Error::ArithmeticOverflow)?;
+    market.open_interest_short = u64::try_from(market.open_interest_short as i128 + short(pos.base) - short(before))
+        .map_err(|_| Error::ArithmeticOverflow)?;
+    market.last_trade_price = price;
+    Ok(())
+}
+
+/// 11 `PlaceOrder` (rollup): `[owner (s), exchange, user (w), receipt,
+/// ticket, market (w), price_board, fill_ring (w), bid pages (w) x P, ask
+/// pages (w) x P]`, data `side u8, kind u8, self_trade u8, price i64,
+/// quantity u64, client_order_id u64`. Price is quote atoms per lot and a
+/// multiple of the tick; quantity is lots.
+pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [owner, exchange, user, receipt, ticket, market_view, board, ring_view, pages @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let side = data.u8()?;
+    let kind = data.u8()?;
+    let stp = data.u8()?;
+    let price = data.i64()?;
+    let mut quantity = data.u64()?;
+    let client_order_id = data.u64()?;
+    if !owner.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if side > ASK || kind > POST_ONLY || stp > STP_DECREMENT_TAKE {
+        return Err(Error::InvalidInstruction.into());
+    }
+    let state = load_exchange(exchange, program_id)?;
+    if state.pause & PAUSE_TRADING != 0 {
+        return Err(Error::Paused.into());
+    }
+    let m = market::load_market_mut(market_view, program_id)?;
+    if m.mode == MODE_HALTED {
+        return Err(Error::MarketHalted.into());
+    }
+    if m.checkpoint_lock != 0 {
+        return Err(Error::CheckpointInProgress.into());
+    }
+    if price <= 0 || quantity == 0 || !(price as u64).is_multiple_of(m.tick_size) || quantity > i64::MAX as u64 {
+        return Err(Error::InvalidInstruction.into());
+    }
+    let board = load::<PriceBoard, 1>(board, &[PRICE_BOARD_SEED], program_id, false)?;
+    let slot = risk::price_slot(board, m.index)?;
+    let now = now()?;
+    let reduce_only = m.mode == MODE_REDUCE_ONLY || slot.price <= 0 || now > slot.publish_time + risk::MAX_PRICE_AGE;
+
+    let key = owner.address().to_bytes();
+    let account = custody::load_user(program_id, &key, user, receipt, ticket)?;
+    let market_key = *market_view.address();
+    let ring = load_ring(ring_view, program_id, &market_key, m)?;
+    check_pages(pages, program_id, &market_key, m)?;
+    let (bids, asks) = pages.split_at(BOOK_PAGES_PER_SIDE);
+    let (own, opposite) = if side == BID {
+        (BookSide::new(bids)?, BookSide::new(&asks[..BOOK_PAGES_PER_SIDE])?)
+    } else {
+        (BookSide::new(&asks[..BOOK_PAGES_PER_SIDE])?, BookSide::new(bids)?)
+    };
+
+    let index = account.slot_or_open(m.index, m.book_epoch)?;
+    let mut collateral = account.collateral;
+    let pos = &mut account.positions[index];
+    void_old_epoch(pos, m)?;
+    let base_before = pos.base;
+    if reduce_only {
+        let reducible = if side == BID { -base_before } else { base_before };
+        if reducible <= 0 {
+            return Err(Error::ReduceOnly.into());
+        }
+        quantity = quantity.min(reducible as u64);
+    }
+
+    let mut remaining = quantity;
+    let mut fills = 0usize;
+    let mut may_rest = kind != IMMEDIATE_OR_CANCEL && !reduce_only;
+    while remaining > 0 && fills < MAX_FILLS {
+        let Some((handle, mut maker)) = opposite.best()? else { break };
+        if (side == BID && maker.price > price) || (side == ASK && maker.price < price) {
+            break;
+        }
+        if kind == POST_ONLY {
+            return Err(Error::PostOnlyWouldCross.into());
+        }
+        if maker.owner == key {
+            match stp {
+                STP_CANCEL_PROVIDE => {
+                    opposite.remove(maker.key())?;
+                    mark_dirty(pos, m)?;
+                    pos.reserved_margin = pos.reserved_margin.checked_sub(maker.reserve as i64).ok_or(Error::ArithmeticOverflow)?;
+                    pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
+                    continue;
+                }
+                STP_DECREMENT_TAKE => {
+                    remaining -= remaining.min(maker.quantity);
+                    may_rest = false;
+                    break;
+                }
+                _ => return Err(Error::SelfTrade.into()),
+            }
+        }
+        let fill = remaining.min(maker.quantity);
+        let release = if fill == maker.quantity {
+            maker.reserve
+        } else {
+            (u128::from(maker.reserve) * u128::from(fill) / u128::from(maker.quantity)) as u64
+        };
+        let signed = if side == BID { fill as i64 } else { -(fill as i64) };
+        settle(pos, &mut collateral, m, signed, maker.price, state.taker_fee_bps)?;
+
+        if ring.tail - ring.head >= RING_CAPACITY as u64 {
+            return Err(Error::RingFull.into());
+        }
+        let event = FillEvent {
+            maker: maker.owner,
+            price: maker.price,
+            quantity: fill,
+            reserve_release: release,
+            client_order_id: maker.client_order_id,
+            sequence: maker.key_lo,
+            book_epoch: m.book_epoch,
+            maker_side: maker.side,
+            order_done: (fill == maker.quantity) as u8,
+            _pad: [0; 2],
+            _reserved: [0; 8],
+        };
+        unsafe { ptr::write_unaligned(event_slot(ring, ring.tail), event) };
+        ring.tail += 1;
+        m.events_pushed += 1;
+
+        if fill == maker.quantity {
+            opposite.remove(maker.key())?;
+        } else {
+            maker.quantity -= fill;
+            maker.reserve -= release;
+            opposite.write_leaf(handle, &maker)?;
+        }
+        remaining -= fill;
+        fills += 1;
+    }
+
+    let mut rested = false;
+    if remaining > 0 && may_rest {
+        let size = risk::notional(remaining as i64, price)?;
+        let reserve = risk::to_i64(size * risk::initial_margin_bps(slot) / risk::BPS)?;
+        let sequence = m.order_sequence;
+        m.order_sequence += 1;
+        let key128 = order_key(side, price, sequence);
+        own.insert(&Leaf {
+            tag: TAG_LEAF,
+            side,
+            _pad: [0; 6],
+            key_hi: (key128 >> 64) as u64,
+            key_lo: sequence,
+            quantity: remaining,
+            client_order_id,
+            owner: key,
+            reserve: reserve as u64,
+            price,
+        })?;
+        mark_dirty(pos, m)?;
+        pos.reserved_margin = pos.reserved_margin.checked_add(reserve).ok_or(Error::ArithmeticOverflow)?;
+        pos.open_orders += 1;
+        rested = true;
+    }
+
+    let base_after = pos.base;
+    account.collateral = collateral;
+    let grew_long = base_after > base_before && base_after > 0;
+    let grew_short = base_after < base_before && base_after < 0;
+    if m.max_open_interest > 0
+        && ((grew_long && m.open_interest_long > m.max_open_interest)
+            || (grew_short && m.open_interest_short > m.max_open_interest))
+    {
+        return Err(Error::OpenInterestCap.into());
+    }
+    let reduced = !rested && base_after.unsigned_abs() <= base_before.unsigned_abs();
+    if !reduced {
+        let health = risk::health(account, board, now)?;
+        if health.stale || health.equity < health.initial {
+            return Err(Error::InsufficientMargin.into());
+        }
+    }
+    Ok(())
+}
+
+/// 12 `CancelOrder` (rollup): `[owner (s), exchange, user (w), receipt,
+/// ticket, market (w), pages of the order's side (w) x P]`, data `side u8,
+/// sequence u64, price i64` (the order's key).
+pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [owner, exchange, user, receipt, ticket, market_view, pages @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let side = data.u8()?;
+    let sequence = data.u64()?;
+    let price = data.i64()?;
+    if !owner.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if side > ASK || price <= 0 || pages.len() < BOOK_PAGES_PER_SIDE {
+        return Err(Error::InvalidInstruction.into());
+    }
+    load_exchange(exchange, program_id)?;
+    let m = market::load_market_mut(market_view, program_id)?;
+    if m.checkpoint_lock != 0 {
+        return Err(Error::CheckpointInProgress.into());
+    }
+    let key = owner.address().to_bytes();
+    let account = custody::load_user(program_id, &key, user, receipt, ticket)?;
+    let market_key = *market_view.address();
+    for (i, page) in pages[..BOOK_PAGES_PER_SIDE].iter().enumerate() {
+        crate::book::check_page(page, program_id, &market_key, side, i as u8, m.book_epoch)?;
+    }
+    let book = BookSide::new(&pages[..BOOK_PAGES_PER_SIDE])?;
+    let handle = book.find(order_key(side, price, sequence))?;
+    if book.leaf(handle)?.owner != key {
+        return Err(Error::OrderNotFound.into());
+    }
+    let leaf = book.remove(order_key(side, price, sequence))?;
+    let index = account.slot(m.index).ok_or(Error::BookCorrupt)?;
+    let pos = &mut account.positions[index];
+    void_old_epoch(pos, m)?;
+    mark_dirty(pos, m)?;
+    pos.reserved_margin = pos.reserved_margin.checked_sub(leaf.reserve as i64).ok_or(Error::ArithmeticOverflow)?;
+    pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
+    Ok(())
+}
