@@ -5,7 +5,7 @@
 //   GET /v1/index/:symbol             one company (SPACEX or SPACEX-PERP); ?inject=<coingecko-id>:<factor> replays a bad print
 //   GET /v1/index/:symbol/history     ring buffer of past values
 //   GET /healthz                      200 while CoinGecko answers, else 503
-//   GET /                             dashboard (public/index.html)
+//   GET / or /index                   dashboard (public/index.html); /index lets it share a host behind a path proxy
 
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -75,7 +75,7 @@ export function handler(state: State, options: { corsOrigins: string[]; dashboar
     }
     if (request.method !== "GET") return send(405, { error: "GET only" });
     const now = nowS();
-    if (url.pathname === "/" || url.pathname === "/index.html") return send(200, options.dashboard, "text/html; charset=utf-8");
+    if (url.pathname === "/" || url.pathname === "/index" || url.pathname === "/index.html") return send(200, options.dashboard, "text/html; charset=utf-8");
     if (url.pathname === "/healthz") {
       const fresh = state.fetchedAt != null && now - state.fetchedAt <= state.pollS * 3 + 30;
       return send(fresh ? 200 : 503, { ok: fresh, fetchedAt: state.fetchedAt, lastError: state.lastError });

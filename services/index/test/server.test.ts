@@ -62,6 +62,7 @@ test("CORS only for the Equinox origins; healthz follows the last fetch", async 
     s.fetchedAt = now - 3_600;
     assert.equal((await fetch(`${base}/healthz`)).status, 503);
     assert.match(await (await fetch(`${base}/`)).text(), /dash/);
+    assert.match(await (await fetch(`${base}/index`)).text(), /dash/);
   } finally { await close(); }
 });
 

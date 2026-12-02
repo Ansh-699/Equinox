@@ -102,7 +102,10 @@ node src/server.ts                  # http://127.0.0.1:8787
 ```
 
 Configuration is in `.env.example` (every variable is optional). For a
-service, `deploy/equinox-index.service` is a systemd unit.
+service, `deploy/equinox-index.service` is a systemd unit, and
+`deploy/Caddyfile.snippet` routes `/v1/index*` and `/index` on the market
+maker's host to it, which is where the terminal looks
+(`NEXT_PUBLIC_EQUINOX_INDEX_URL`).
 
 ## API
 
@@ -113,6 +116,6 @@ service, `deploy/equinox-index.service` is a systemd unit.
 | `GET /v1/index/:symbol?inject=<id>:<factor>` | the same, with one token's price multiplied: a replayed bad print. The live index is untouched |
 | `GET /v1/index/:symbol/history` | the last `INDEX_HISTORY` polls: index, spread, asOf, degraded, on-chain price |
 | `GET /healthz` | 200 while CoinGecko answered within three polls, else 503 |
-| `GET /` | the dashboard |
+| `GET /`, `GET /index` | the dashboard |
 
 Data by [CoinGecko API](https://www.coingecko.com/en/api).

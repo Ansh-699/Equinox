@@ -1,0 +1,8 @@
+# Inside the existing site block for api.ansht.in (before its catch-all
+# reverse_proxy to the market maker on :8080):
+	handle /v1/index* {
+		reverse_proxy 127.0.0.1:8787
+	}
+	handle /index {
+		reverse_proxy 127.0.0.1:8787
+	}
