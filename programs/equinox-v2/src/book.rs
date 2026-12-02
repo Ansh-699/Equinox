@@ -331,6 +331,26 @@ impl<'a> BookSide<'a> {
         Ok(leaf)
     }
 
+    /// Removes every order of `owner`; returns (orders, reserve, lots).
+    /// Removing a leaf frees only it and its parent inner node, so every
+    /// other leaf keeps its handle and one pass over the handles suffices.
+    pub fn remove_owner(&self, owner: &[u8; 32]) -> Result<(u32, u64, u64), Error> {
+        let (mut orders, mut reserve, mut lots) = (0u32, 0u64, 0u64);
+        for handle in 0..self.header().bump_index {
+            if self.tag(handle)? != TAG_LEAF {
+                continue;
+            }
+            let leaf = self.leaf(handle)?;
+            if leaf.owner == *owner {
+                self.remove(leaf.key())?;
+                orders += 1;
+                reserve = reserve.checked_add(leaf.reserve).ok_or(Error::ArithmeticOverflow)?;
+                lots = lots.checked_add(leaf.quantity).ok_or(Error::ArithmeticOverflow)?;
+            }
+        }
+        Ok((orders, reserve, lots))
+    }
+
     /// The best (leftmost) order.
     pub fn best(&self) -> Result<Option<(u32, Leaf)>, Error> {
         let mut current = self.header().root;

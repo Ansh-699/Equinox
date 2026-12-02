@@ -69,7 +69,7 @@ fn guardian_can_only_add_pause_bits() {
 #[test]
 fn unknown_opcode_and_reserved_opcodes_are_rejected() {
     let mut env = Env::new();
-    for tag in [21u8, 26, 31, 255] {
+    for tag in [26u8, 31, 255] {
         assert_err(env.send_admin(ix(vec![tag], vec![])), Error::InvalidInstruction);
     }
 }

@@ -75,8 +75,62 @@ pub fn authorize<'a>(
     Ok(Some(config))
 }
 
+/// Fills `fill` lots of the resting `maker` (at `handle` in `book`) for a
+/// taker on `side`: settles the taker at once, queues the maker's half in
+/// the ring, and shrinks or removes the resting leaf.
+#[allow(clippy::too_many_arguments)]
+pub fn take(
+    book: &BookSide,
+    handle: u32,
+    mut maker: Leaf,
+    fill: u64,
+    side: u8,
+    ring: &mut FillRingHeader,
+    m: &mut Market,
+    pos: &mut Position,
+    collateral: &mut i64,
+    fee_bps: u16,
+) -> Result<(), ProgramError> {
+    let release = if fill == maker.quantity {
+        maker.reserve
+    } else {
+        (u128::from(maker.reserve) * u128::from(fill) / u128::from(maker.quantity)) as u64
+    };
+    let signed = if side == BID { fill as i64 } else { -(fill as i64) };
+    settle(pos, collateral, m, signed, maker.price, fee_bps)?;
+
+    if ring.tail - ring.head >= RING_CAPACITY as u64 {
+        return Err(Error::RingFull.into());
+    }
+    let event = FillEvent {
+        maker: maker.owner,
+        price: maker.price,
+        quantity: fill,
+        reserve_release: release,
+        client_order_id: maker.client_order_id,
+        sequence: maker.key_lo,
+        book_epoch: m.book_epoch,
+        maker_side: maker.side,
+        order_done: (fill == maker.quantity) as u8,
+        _pad: [0; 2],
+        _reserved: [0; 8],
+    };
+    unsafe { ptr::write_unaligned(event_slot(ring, ring.tail), event) };
+    ring.tail += 1;
+    m.events_pushed += 1;
+
+    if fill == maker.quantity {
+        book.remove(maker.key())?;
+    } else {
+        maker.quantity -= fill;
+        maker.reserve -= release;
+        book.write_leaf(handle, &maker)?;
+    }
+    Ok(())
+}
+
 /// Applies a fill to one party and keeps the market's open interest.
-fn settle(pos: &mut Position, collateral: &mut i64, market: &mut Market, quantity: i64, price: i64, fee_bps: u16) -> Result<(), Error> {
+pub fn settle(pos: &mut Position, collateral: &mut i64, market: &mut Market, quantity: i64, price: i64, fee_bps: u16) -> Result<(), Error> {
     mark_dirty(pos, market)?;
     let before = pos.base;
     risk::settle_funding(pos, collateral, market.funding_index)?;
@@ -168,7 +222,7 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let mut fills = 0usize;
     let mut may_rest = kind != IMMEDIATE_OR_CANCEL && !reduce_only;
     while remaining > 0 && fills < MAX_FILLS {
-        let Some((handle, mut maker)) = opposite.best()? else { break };
+        let Some((handle, maker)) = opposite.best()? else { break };
         if (side == BID && maker.price > price) || (side == ASK && maker.price < price) {
             break;
         }
@@ -194,41 +248,7 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
             }
         }
         let fill = remaining.min(maker.quantity);
-        let release = if fill == maker.quantity {
-            maker.reserve
-        } else {
-            (u128::from(maker.reserve) * u128::from(fill) / u128::from(maker.quantity)) as u64
-        };
-        let signed = if side == BID { fill as i64 } else { -(fill as i64) };
-        settle(pos, &mut collateral, m, signed, maker.price, state.taker_fee_bps)?;
-
-        if ring.tail - ring.head >= RING_CAPACITY as u64 {
-            return Err(Error::RingFull.into());
-        }
-        let event = FillEvent {
-            maker: maker.owner,
-            price: maker.price,
-            quantity: fill,
-            reserve_release: release,
-            client_order_id: maker.client_order_id,
-            sequence: maker.key_lo,
-            book_epoch: m.book_epoch,
-            maker_side: maker.side,
-            order_done: (fill == maker.quantity) as u8,
-            _pad: [0; 2],
-            _reserved: [0; 8],
-        };
-        unsafe { ptr::write_unaligned(event_slot(ring, ring.tail), event) };
-        ring.tail += 1;
-        m.events_pushed += 1;
-
-        if fill == maker.quantity {
-            opposite.remove(maker.key())?;
-        } else {
-            maker.quantity -= fill;
-            maker.reserve -= release;
-            opposite.write_leaf(handle, &maker)?;
-        }
+        take(&opposite, handle, maker, fill, side, ring, m, pos, &mut collateral, state.taker_fee_bps)?;
         remaining -= fill;
         fills += 1;
     }

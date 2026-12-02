@@ -588,6 +588,42 @@ impl Env {
         self.send(ix(data, accounts), &[signer])
     }
 
+    pub fn liquidate_ix(liquidator: &Address, target: &Address, market: &Address, with_lp: bool) -> Instruction {
+        let mut accounts = vec![
+            rs(*liquidator),
+            r(exchange()),
+            w(checkpoint()),
+            r(board()),
+            w(*market),
+            w(ring(market)),
+            w(user(target)),
+            r(receipt(target)),
+            r(ticket(target)),
+            w(user(liquidator)),
+            w(user(&insurance_owner())),
+        ];
+        accounts.extend(Self::page_metas(market));
+        if with_lp {
+            accounts.push(w(user(&lp_owner())));
+        }
+        ix(vec![LIQUIDATE], accounts)
+    }
+
+    pub fn liquidate(&mut self, liquidator: &Keypair, target: &Address, market: &Address, with_lp: bool) -> Result<TransactionMetadata, String> {
+        self.send(Self::liquidate_ix(&liquidator.pubkey(), target, market, with_lp), &[liquidator])
+    }
+
+    /// Posts `to` in steps of at most 0.5% a second.
+    pub fn walk_price(&mut self, market: &Address, to: i64) {
+        let index = self.market_index(market) as usize;
+        let mut price = self.get::<PriceBoard>(&board()).slots[index].price;
+        while price != to {
+            let step = price / 200;
+            price = if to > price { (price + step).min(to) } else { (price - step).max(to) };
+            self.post_price(market, price);
+        }
+    }
+
     pub fn collateral(&self, owner: &Address) -> i64 {
         self.get::<UserAccount>(&user(owner)).collateral
     }

@@ -38,6 +38,8 @@ pub enum Error {
     NotImplemented = 0x701F,
     RedeemLocked = 0x7020,
     LpLimit = 0x7021,
+    NotLiquidatable = 0x7022,
+    NoLiquidity = 0x7023,
 }
 
 impl From<Error> for ProgramError {

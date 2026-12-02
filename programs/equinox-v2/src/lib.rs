@@ -19,6 +19,7 @@ pub mod custody;
 pub mod error;
 pub mod exchange;
 pub mod funding;
+pub mod liquidation;
 pub mod lp;
 pub mod magicblock;
 pub mod market;
@@ -56,6 +57,7 @@ pub mod opcode {
     pub const PAY_WITHDRAWAL: u8 = 18;
     pub const UPDATE_FUNDING: u8 = 19;
     pub const OPEN_FUND: u8 = 20;
+    pub const LIQUIDATE: u8 = 21;
     pub const SET_LP_CONFIG: u8 = 22;
     pub const LP_DEPOSIT: u8 = 23;
     pub const LP_REQUEST_REDEEM: u8 = 24;
@@ -97,6 +99,7 @@ pub fn process_instruction(
         PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
         UPDATE_FUNDING => funding::update_funding(program_id, accounts),
         OPEN_FUND => custody::open_fund(program_id, accounts, data),
+        LIQUIDATE => liquidation::liquidate(program_id, accounts),
         SET_LP_CONFIG => lp::set_lp_config(program_id, accounts, data),
         LP_DEPOSIT => lp::lp_deposit(program_id, accounts, data),
         LP_REQUEST_REDEEM => lp::lp_request_redeem(program_id, accounts, data),

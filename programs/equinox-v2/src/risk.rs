@@ -121,17 +121,27 @@ pub fn price_slot(board: &PriceBoard, market: u16) -> Result<&PriceSlot, Error> 
 
 /// Cross-margin health over every slot, priced from the board.
 pub fn health(user: &UserAccount, board: &PriceBoard, now: i64) -> Result<Health, Error> {
+    health_at(user, board, now, None)
+}
+
+/// `health` with one market priced at `mark` instead of its index (the
+/// liquidation trigger price).
+pub fn health_at(user: &UserAccount, board: &PriceBoard, now: i64, mark: Option<(u16, i64)>) -> Result<Health, Error> {
     let mut h = Health { equity: i128::from(user.collateral), ..Health::default() };
     for pos in user.positions.iter().filter(|p| p.market != NO_MARKET) {
         let slot = price_slot(board, pos.market)?;
         if pos.base != 0 {
-            if slot.price <= 0 {
+            let price = match mark {
+                Some((market, price)) if market == pos.market => price,
+                _ => slot.price,
+            };
+            if price <= 0 {
                 return Err(Error::InvalidPrice);
             }
-            let value = checked(i128::from(pos.base).checked_mul(i128::from(slot.price)))?;
+            let value = checked(i128::from(pos.base).checked_mul(i128::from(price)))?;
             let owed = funding_owed(pos.base, pos.funding_index, slot.funding_index)?;
             h.equity = checked(h.equity.checked_add(value - i128::from(pos.entry) - owed))?;
-            let size = notional(pos.base, slot.price)?;
+            let size = notional(pos.base, price)?;
             h.initial = checked(h.initial.checked_add(checked(size.checked_mul(initial_margin_bps(slot)))? / BPS))?;
             h.maintenance = checked(h.maintenance.checked_add(fee(size, slot.maintenance_margin_bps)?))?;
             h.stale |= now > slot.publish_time.saturating_add(MAX_PRICE_AGE);
