@@ -93,7 +93,7 @@ export function LandingView() {
                     <span className={styles.previewPrices}>
                       <span className={styles.pYes}>{live === null ? "—" : `$${live.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
                     </span>
-                    <span className={styles.previewVol}>{m.oracle.kind === "pyth" ? "Pyth · stock perp" : "PreStocks · pre-IPO perp"}</span>
+                    <span className={styles.previewVol}>{m.oracle.kind === "pyth" ? "Pyth · stock perp" : m.oracle.kind === "index" ? "Equinox Index · pre-IPO perp" : "PreStocks · pre-IPO perp"}</span>
                   </Link>
                 );
               })}

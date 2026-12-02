@@ -29,7 +29,7 @@ interface PreIpoToken {
   url: string | null;
 }
 
-interface MarketLive { lastPrice?: number | null; reporter?: { markPrice?: number; tokenPrice?: number; premiumPct?: number; lastPostedAt?: number } | null }
+interface MarketLive { lastPrice?: number | null; reporter?: { markPrice?: number; tokenPrice?: number; premiumPct?: number; lastPostedAt?: number; targetPrice?: number; indexSpread?: number | null } | null }
 
 const usd = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: n < 10 ? 4 : 2 });
 const compact = (n: number) => n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -108,16 +108,24 @@ export function PreIpoView() {
                   <MarketIcon symbol={market.symbol} size={26} />
                   <span className="flex flex-col leading-tight">
                     <span className="text-[14px] font-semibold text-[var(--t-text)]">{marketPair(market.symbol)} <span className="text-[10.5px] font-medium text-[var(--t-text-3)]">perp</span></span>
-                    <span className="text-[11px] text-[var(--t-text-3)]">{market.name} · tracks {token?.symbol ?? market.oracle.token} (PreStocks)</span>
+                    <span className="text-[11px] text-[var(--t-text-3)]">{market.name} · {market.oracle.kind === "index" ? "Equinox Index of every issuer's token" : `tracks ${token?.symbol ?? market.oracle.token} (PreStocks)`}</span>
                   </span>
                   <span className="ml-auto rounded bg-[var(--t-surface-3)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--t-text)]">PRE-IPO</span>
                 </div>
                 <div className="tnum mt-3 text-[22px] font-semibold text-[var(--t-text)]">{status?.lastPrice ? usd(status.lastPrice) : "—"}</div>
-                <dl className="tnum mt-2 grid grid-cols-2 gap-y-1 text-[12px]">
-                  <dt className="text-[var(--t-text-3)]">PreStocks mark</dt><dd className="text-right">{reporter?.markPrice ? usd(reporter.markPrice) : "—"}</dd>
-                  <dt className="text-[var(--t-text-3)]">Token on-chain</dt><dd className="text-right">{reporter?.tokenPrice ? usd(reporter.tokenPrice) : "—"}</dd>
-                  <dt className="text-[var(--t-text-3)]">Token vs mark</dt><dd className={`text-right ${tone(reporter?.premiumPct)}`}>{pct(reporter?.premiumPct)}</dd>
-                </dl>
+                {market.oracle.kind === "index" ? (
+                  <dl className="tnum mt-2 grid grid-cols-2 gap-y-1 text-[12px]">
+                    <dt className="text-[var(--t-text-3)]">Index</dt><dd className="text-right">{reporter?.targetPrice ? usd(reporter.targetPrice) : "—"}</dd>
+                    <dt className="text-[var(--t-text-3)]">Index spread</dt><dd className="text-right">{reporter?.indexSpread != null ? usd(reporter.indexSpread) : "—"}</dd>
+                    <dt className="text-[var(--t-text-3)]">Data</dt><dd className="text-right"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">Data by CoinGecko API</a></dd>
+                  </dl>
+                ) : (
+                  <dl className="tnum mt-2 grid grid-cols-2 gap-y-1 text-[12px]">
+                    <dt className="text-[var(--t-text-3)]">PreStocks mark</dt><dd className="text-right">{reporter?.markPrice ? usd(reporter.markPrice) : "—"}</dd>
+                    <dt className="text-[var(--t-text-3)]">Token on-chain</dt><dd className="text-right">{reporter?.tokenPrice ? usd(reporter.tokenPrice) : "—"}</dd>
+                    <dt className="text-[var(--t-text-3)]">Token vs mark</dt><dd className={`text-right ${tone(reporter?.premiumPct)}`}>{pct(reporter?.premiumPct)}</dd>
+                  </dl>
+                )}
                 <div className="mt-3 flex gap-2">
                   <Link href={`/trade?market=${market.symbol}`} className="flex-1 rounded-[6px] bg-[var(--t-up-3)] px-3 py-2 text-center text-[13px] font-semibold text-[var(--t-on-fill)] hover:bg-[var(--t-up-2)]">Trade</Link>
                   {token?.url ? <a href={token.url} target="_blank" rel="noopener noreferrer" className="rounded-[6px] border border-[var(--t-border)] px-3 py-2 text-[13px] text-[var(--t-text-2)] hover:text-[var(--t-text)]">PreStocks ↗</a> : null}

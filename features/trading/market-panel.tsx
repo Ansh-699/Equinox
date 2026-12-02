@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import { marketPair, V3_MARKETS } from "@/lib/v3-markets";
+import { indexDashboardUrl, marketPair, priceSourceLabel, V3_MARKETS } from "@/lib/v3-markets";
 import { MarketIcon } from "@/components/ui/market-icon";
 import { PriceChart } from "./price-chart";
 import type { BookLevel } from "./use-v3-book";
 import { RESOLUTIONS, useCandles } from "./use-candles";
+import { useIndexQuote } from "./use-index-quote";
 
 export interface OracleView { price: number; confidence: number; tradingOpen: boolean }
 
@@ -69,7 +70,7 @@ function MarketPicker({ symbol, onChange }: { symbol: string; onChange: (symbol:
                 <MarketIcon symbol={m.symbol} size={28} />
                 <span className="flex flex-1 flex-col">
                   <span className="text-[13px] font-semibold text-[var(--t-text)]">{marketPair(m.symbol)} <span className="text-[10.5px] font-medium text-[var(--t-text-3)]">perp</span></span>
-                  <span className="text-[11px] text-[var(--t-text-3)]">{m.name} · {m.oracle.kind === "pyth" ? "Pyth price" : "PreStocks price"} · up to 5×</span>
+                  <span className="text-[11px] text-[var(--t-text-3)]">{m.name} · {priceSourceLabel(m)} · up to 5×</span>
                 </span>
                 {m.kind === "pre-ipo"
                   ? <span className="rounded bg-[var(--t-surface-3)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--t-text)]">PRE-IPO</span>
@@ -118,6 +119,9 @@ export function MarketBar({
   const sessionClosed = oracle !== null && !oracle.tradingOpen;
   const stale = !sessionClosed && oracleAgeSeconds !== null && oracleAgeSeconds > 90;
   const up = day ? day.change >= 0 : null;
+  const market = V3_MARKETS.find((m) => m.symbol === marketSymbol);
+  const index = useIndexQuote(market);
+  const dashboard = market ? indexDashboardUrl(market) : null;
 
   return (
     <section aria-label="Market summary" className="flex h-[56px] shrink-0 items-center gap-3 border-b sm:gap-5 border-[var(--t-border)] px-3">
@@ -137,6 +141,20 @@ export function MarketBar({
         <Stat label="24h High" value={day ? day.high.toFixed(2) : "—"} />
         <Stat label="24h Low" value={day ? day.low.toFixed(2) : "—"} />
         <Stat label="Session" value={stale ? "Price unavailable" : oracle ? (oracle.tradingOpen ? "Open" : "Closed") : "—"} tone={stale ? "down" : oracle ? (oracle.tradingOpen ? "up" : "down") : undefined} />
+        {market && (
+          <div className="flex shrink-0 flex-col justify-center gap-0.5">
+            <span className="text-[10.5px] leading-none text-[var(--t-text-3)]">Price source</span>
+            {dashboard
+              ? <a href={dashboard} target="_blank" rel="noopener noreferrer" className="text-[13px] font-medium leading-none text-[var(--t-text)] underline decoration-[var(--t-text-3)] underline-offset-2">{priceSourceLabel(market)}</a>
+              : <span className="text-[13px] font-medium leading-none text-[var(--t-text)]">{priceSourceLabel(market)}</span>}
+          </div>
+        )}
+        {market?.oracle.kind === "index" && (
+          <>
+            <Stat label="Index spread" value={index?.degraded ? "Degraded" : index?.spreadPct != null ? `±${index.spreadPct.toFixed(2)}%` : "—"} tone={index?.degraded ? "down" : undefined} />
+            <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer" className="shrink-0 text-[10.5px] leading-none text-[var(--t-text-3)] underline underline-offset-2">Data by CoinGecko API</a>
+          </>
+        )}
       </div>
       {stale ? (
         <div role="status" className="ml-auto hidden shrink-0 rounded border sm:block border-[var(--t-warn)]/40 bg-[var(--t-warn)]/10 px-2.5 py-1 text-[11px] font-medium text-[var(--t-warn)]">

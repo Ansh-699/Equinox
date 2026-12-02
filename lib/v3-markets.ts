@@ -19,6 +19,14 @@ export const PRIMARY_MARKET = V3_MARKETS[0];
 export const v3MarketFor = (symbol: string): V3Market => V3_MARKETS.find((market) => market.symbol === symbol) ?? PRIMARY_MARKET;
 /** Priced by our reporter (PreStocks, or a Meteora pool): no Pyth feed exists for them. */
 export const isReporterPriced = (market: V3Market) => market.oracle.kind !== "pyth";
+/** Where the price comes from, as shown to traders. */
+export const priceSourceLabel = (market: V3Market): string =>
+  ({ pyth: "Pyth price", prestocks: "PreStocks price", index: "Equinox Index", meteora: "Meteora pool price" })[market.oracle.kind];
+/** The Equinox Index service (`services/index`): per-issuer prices behind index-priced markets. */
+export const INDEX_SERVICE_URL = (process.env.NEXT_PUBLIC_EQUINOX_INDEX_URL ?? "").replace(/\/+$/, "");
+/** The index dashboard for an index-priced market, or null. */
+export const indexDashboardUrl = (market: V3Market, base = INDEX_SERVICE_URL): string | null =>
+  market.oracle.kind === "index" && market.oracle.symbol && base ? `${base}/index?symbol=${encodeURIComponent(market.oracle.symbol)}` : null;
 /** The market-maker service: live transactions, and candles for reporter-priced markets. */
 export const MM_SERVICE_URL = (process.env.NEXT_PUBLIC_MM_STATUS_URL ?? "").replace(/\/v1\/mm\/status$/, "");
 
