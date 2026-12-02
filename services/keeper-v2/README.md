@@ -56,7 +56,7 @@ node services/keeper-v2/src/keeper.ts          # decides and logs, sends nothing
 | `MARKETS_JSON` | `[]` | `{index, symbol, scale, maxQuoteAgeSeconds}` per market; `scale` is quote atoms per lot at price 1.0 |
 | `TICK_MS` | 1000 | loop period |
 | `FUNDING_INTERVAL_SECONDS` | 60 | funding crank period |
-| `CHECKPOINT_CADENCE_SECONDS` | 60 | longest gap between checkpoints while anything changed |
+| `CHECKPOINT_CADENCE_SECONDS` | 1800 | longest gap between checkpoints while anything changed; each checkpoint costs 0.001 SOL per committed account (docs/v2/cost.md) |
 | `CHECKPOINT_NOTIONAL_AT_RISK` | 1e12 | unchecked notional (quote atoms) that forces a checkpoint |
 | `STATUS_PORT` | 8787 | status endpoint |
 

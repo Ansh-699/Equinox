@@ -64,7 +64,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv, argv: string[]): Config {
     markets: JSON.parse(env.MARKETS_JSON ?? "[]"),
     tickMs: Number(env.TICK_MS ?? 1_000),
     fundingIntervalSeconds: Number(env.FUNDING_INTERVAL_SECONDS ?? 60),
-    cadenceSeconds: Number(env.CHECKPOINT_CADENCE_SECONDS ?? 60),
+    cadenceSeconds: Number(env.CHECKPOINT_CADENCE_SECONDS ?? 1_800),
     notionalAtRisk: BigInt(env.CHECKPOINT_NOTIONAL_AT_RISK ?? 1_000_000_000_000),
     statusPort: Number(env.STATUS_PORT ?? 8787),
     send: argv.includes("--send"),

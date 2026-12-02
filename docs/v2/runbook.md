@@ -90,7 +90,7 @@ The keeper checkpoints on its own: when something changed and a
 withdrawal waits, every `CHECKPOINT_CADENCE_SECONDS` while anything
 changed, or when the unchecked notional passes
 `CHECKPOINT_NOTIONAL_AT_RISK`. Pick the cadence from the commit-fee table
-in cost.md; 60 s is a devnet value.
+in cost.md; the default is 30 minutes.
 
 To force one now, run the keeper once with a zero cadence and stop it after
 `/status` shows a fresh `finishCheckpoint`:

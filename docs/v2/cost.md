@@ -51,11 +51,14 @@ teardown opcode 72; v2 has one receipt per trader for every market.
 
 ## Running cost: commits
 
-MagicBlock charges per committed account. The index lane's research (index
-lane, `docs/research/mainnet-cost-teardown.md`, section 6) found 25 free
-commits per account with a delegated fee payer, then 100,000 lamports per
-committed account; v2's `Checkpoint` PDA is that fee payer. Not verified
-for v2.
+MagicBlock charges per committed account. With a delegated fee payer the
+first 25 commits per account are free, then each committed account costs
+1,000,000 lamports (0.001 SOL). That figure is measured: on Dec 2 2026 every
+one of v1's 27 keeper commits per cycle charged its market core exactly
+1,000,000 lamports in the rollup, and nothing else charged it between
+cycles. The pinned `magicblock-delegation-program-api` crate still carries a
+100,000-lamport constant; the validator does not charge that. v2's
+`Checkpoint` PDA is the fee payer.
 
 A checkpoint commits the board, the `Checkpoint`, every open market and
 every account that changed since the last one. A withdrawal commits the
@@ -64,24 +67,25 @@ only when something changed and a withdrawal waits, the cadence passed, or
 the unchecked notional crossed its threshold; an idle exchange commits
 nothing.
 
-Commit fee per day, at 100,000 lamports per committed account:
+Commit fee per day, at 0.001 SOL per committed account:
 
 ```
-(2 + markets + changed users per checkpoint) * checkpoints per day * 0.0001 SOL
-+ withdrawals per day * 0.0001 SOL (+ the action's fee, unmeasured)
+(2 + markets + changed users per checkpoint) * checkpoints per day * 0.001 SOL
++ withdrawals per day * 0.001 SOL (+ the action's fee, unmeasured)
 ```
 
 | Cadence while busy | 1 market, 10 active users | 4 markets, 50 active users |
 | --- | --- | --- |
-| every 60 s (keeper default) | 13 × 1,440 × 0.0001 = 1.87 SOL/day | 56 × 1,440 × 0.0001 = 8.06 SOL/day |
-| every 5 min | 0.37 SOL/day | 1.61 SOL/day |
-| every 30 min (v1's cadence) | 0.062 SOL/day | 0.27 SOL/day |
+| every 60 s | 13 x 1,440 x 0.001 = 18.7 SOL/day | 56 x 1,440 x 0.001 = 80.6 SOL/day |
+| every 5 min | 3.7 SOL/day | 16.1 SOL/day |
+| every 30 min (keeper default) | 0.62 SOL/day | 2.7 SOL/day |
+| every 6 h | 0.052 SOL/day | 0.22 SOL/day |
 
-The keeper default of 60 s is for devnet. On mainnet set
-`CHECKPOINT_CADENCE_SECONDS` from this table; withdrawals do not wait for
-the cadence, because a pending withdrawal starts a checkpoint by itself. For
-comparison, v1 at 30 minutes was 27 accounts per market: 0.13 SOL per
-market per day by the same formula, 0.118 measured.
+The keeper defaults to 30 minutes. Withdrawals do not wait for the cadence,
+because a pending withdrawal starts a checkpoint by itself, so a slower
+cadence only widens how much profit waits for the next checkpoint. For
+comparison, v1 at 30 minutes committed 27 accounts per market: 27 x 48 x
+0.001 = 1.30 SOL per market per day, which matches the measured burn.
 
 ## Compute (measured, LiteSVM, local mode)
 
