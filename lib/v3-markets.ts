@@ -1,7 +1,8 @@
 import deployment from "@/config/equinox-deployment.json";
 
 /** A live V3 market (deployment manifest `markets`): TSLA-PERP priced by Pyth,
- * pre-IPO perps priced by the market-maker service's PreStocks reporter. */
+ * pre-IPO perps priced by the market-maker service's reporter from PreStocks or
+ * from the Equinox Index (every issuer's token, `services/index`). */
 export interface V3Market {
   symbol: string;
   name: string;
@@ -9,8 +10,8 @@ export interface V3Market {
   core: string;
   oracleSnapshot: string;
   lookupTable: string;
-  /** Pyth; a PreStocks token; or a graduated Meteora launch priced from its DAMM v2 `pool` per `lot` tokens. */
-  oracle: { kind: "pyth" | "prestocks" | "meteora"; symbol?: string; token?: string; mint?: string; pool?: string; lot?: number; feedId: number };
+  /** Pyth; a PreStocks token; the Equinox Index for `symbol`; or a graduated Meteora launch priced from its DAMM v2 `pool` per `lot` tokens. */
+  oracle: { kind: "pyth" | "prestocks" | "index" | "meteora"; symbol?: string; token?: string; mint?: string; pool?: string; lot?: number; feedId: number };
 }
 
 export const V3_MARKETS = (deployment as unknown as { markets: V3Market[] }).markets;
@@ -25,6 +26,7 @@ export const MM_SERVICE_URL = (process.env.NEXT_PUBLIC_MM_STATUS_URL ?? "").repl
 const LOGOS: Record<string, string> = {
   TSLA: "/logos/tesla.svg",
   OPENAI: "/logos/openai.png",
+  SPACEX: "/logos/spacex.png",
   ANTHROPIC: "/logos/anthropic.png",
 };
 /** Base asset of a perp: "ANTHROPIC-PERP" → "ANTHROPIC". */

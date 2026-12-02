@@ -23,6 +23,13 @@ git (`git log -- docs/status`).
   bounded reporter). Every market must also be registered with the market
   API (`scripts/preipo-market.sh` does it); otherwise the terminal cannot
   locate its book.
+- **SPACEX-PERP is back in the config** (Dec 2026), priced by the Equinox
+  Index (`services/index`, six issuers' SpaceX tokens on CoinGecko) through
+  the reporter's `index` source. Its 27 accounts still exist and are
+  delegated, and its core holds about 0.75 SOL in the rollup, but its keeper
+  and reporter are still the lost key `7JuUhGG…`. `scripts/relist-market.sh
+  SPACEX` (dry run by default) names `WFgD69…` on the core and runs one full
+  commit; until then its price stays at the October snapshot.
 - **Trading**: one wallet signature derives the in-app trading key; faucet,
   margin account, deposit (inbox 60/61), orders, position close and
   withdrawal (outbox 62/63) are then signed silently.
