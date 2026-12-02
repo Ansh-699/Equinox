@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Equinox Index</title>
+<style>
+  :root { color-scheme: dark; --bg: #0b0d10; --panel: #12161b; --line: #222a33; --text: #e6e9ee; --dim: #8a94a3; --up: #3ecf8e; --down: #f2685c; --warn: #f2b84b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header, main, footer { max-width: 1120px; margin: 0 auto; padding: 16px 20px; }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+  .dim { color: var(--dim); }
+  .num { font-variant-numeric: tabular-nums; }
+  nav { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  nav button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
+  nav button[aria-pressed="true"] { border-color: var(--text); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  .card .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  .card .value { font-size: 22px; margin-top: 2px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; }
+  .ok { color: var(--up); } .bad { color: var(--down); } .warn { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--dim); font-weight: 500; font-size: 12px; }
+  tr.unused td { color: var(--dim); }
+  h2 { font-size: 14px; margin: 0 0 10px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  svg { width: 100%; height: 120px; display: block; }
+  .attr { font-size: 12px; color: var(--dim); margin-top: 8px; }
+  a { color: var(--text); }
+  .replay { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .replay select, .replay input { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font: inherit; }
+  .replay button { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Equinox Index</h1>
+  <span class="dim">One price per company from every issuer's token</span>
+  <nav id="tabs" aria-label="Company"></nav>
+</header>
+<main id="main"><p class="dim">Loading…</p></main>
+<footer class="attr">
+  Prices: <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Data by CoinGecko API</a>.
+  On-chain: Equinox oracle snapshots on Solana devnet. Refreshes every 15 s.
+</footer>
+<script>
+const $ = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content; };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const usd = (x) => x == null ? "–" : "$" + x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: x < 10 ? 4 : 2 });
+const pct = (x, sign = true) => x == null ? "–" : (sign && x > 0 ? "+" : "") + x.toFixed(2) + "%";
+const age = (s) => s == null ? "–" : s < 120 ? `${Math.round(s)} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
+const tone = (x, limit) => x == null ? "" : Math.abs(x) <= limit ? "ok" : "warn";
+const ATTR = '<div class="attr"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">Data by CoinGecko API</a></div>';
+
+let selected = new URLSearchParams(location.search).get("symbol") || "SPACEX";
+let replay = null;
+
+function card(label, value, extra = "") { return `<div class="card"><div class="label">${label}</div><div class="value num">${value}</div>${extra}</div>`; }
+
+function sparkline(points) {
+  const rows = points.filter((p) => p.price != null);
+  if (rows.length < 2) return '<p class="dim">History builds up as the service polls.</p>';
+  const values = rows.flatMap((p) => [p.price, p.onchain].filter((v) => v != null));
+  const lo = Math.min(...values), hi = Math.max(...values), span = hi - lo || 1;
+  const t0 = rows[0].t, t1 = rows[rows.length - 1].t || t0 + 1;
+  const path = (key) => rows.filter((p) => p[key] != null).map((p, i) => `${i ? "L" : "M"}${((p.t - t0) / (t1 - t0 || 1) * 1000).toFixed(1)},${(110 - (p[key] - lo) / span * 100).toFixed(1)}`).join("");
+  return `<svg viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label="Index and on-chain price history">
+    <path d="${path("price")}" fill="none" stroke="var(--up)" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <path d="${path("onchain")}" fill="none" stroke="var(--dim)" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>
+  </svg><div class="dim">Index (solid) and on-chain price (dashed), ${usd(lo)} to ${usd(hi)}, last ${age(t1 - t0)}.</div>`;
+}
+
+function basketTable(name, basket, index) {
+  const rows = basket.issuers.map((i) => {
+    const prem = i.price != null && index ? (i.price / index - 1) * 100 : null;
+    return `<tr class="${i.used ? "" : "unused"}">
+      <td>${esc(i.issuer)} <span class="dim">${esc(i.id)}</span>${i.flag ? ` <span class="badge warn" title="${esc(i.flag)}">unit?</span>` : ""}</td>
+      <td class="num">${usd(i.price)}</td>
+      <td class="num ${tone(prem, 0.5)}">${pct(prem)}</td>
+      <td class="num">${i.volume ? "$" + Math.round(i.volume).toLocaleString("en-US") : "–"}</td>
+      <td class="num">${i.used ? (i.weight * 100).toFixed(1) + "%" : "–"}</td>
+      <td class="num">${age(i.ageS)}</td>
+      <td>${i.used ? '<span class="ok">used</span>' : `<span class="bad">${esc(i.reason)}</span>`}</td></tr>`;
+  }).join("");
+  return `<section><h2>${esc(basket.label)} <span class="dim">${name}</span>
+      <span class="num">${usd(basket.price)}</span><span class="dim num">spread ±${usd(basket.spread)}</span>
+      ${basket.degraded ? `<span class="badge bad">${esc(basket.reasons.join("; "))}</span>` : ""}</h2>
+    <table><thead><tr><th>Issuer</th><th>Per share</th><th>vs index</th><th>24 h volume</th><th>Weight</th><th>Age</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>${ATTR}</section>`;
+}
+
+async function render() {
+  const query = replay ? `?inject=${encodeURIComponent(replay)}` : "";
+  const [list, one, past] = await Promise.all([
+    fetch("/v1/index").then((r) => r.json()),
+    fetch(`/v1/index/${selected}${query}`).then((r) => r.json()),
+    fetch(`/v1/index/${selected}/history`).then((r) => r.json()),
+  ]);
+  const tabs = document.getElementById("tabs");
+  tabs.replaceChildren($(list.companies.map((c) => `<button data-key="${esc(c.key)}" aria-pressed="${c.key === one.key}">${esc(c.symbol)}${c.degraded ? " ⚠" : ""}</button>`).join("")));
+  const chain = one.onchain;
+  const ids = Object.values(one.baskets).flatMap((b) => b.issuers.map((i) => i.id));
+  const main = document.getElementById("main");
+  main.replaceChildren($(`
+    <section>
+      <h2>${esc(one.name)} <span class="dim">${esc(one.symbol)}</span>
+        ${one.degraded ? `<span class="badge bad">degraded: ${esc(one.reasons.join("; "))}</span>` : '<span class="badge ok">healthy</span>'}
+        ${one.injected ? `<span class="badge warn">replay: ${esc(one.injected.id)} × ${one.injected.factor}</span>` : ""}</h2>
+      <div class="cards">
+        ${card("Index", usd(one.price), `<div class="dim">source: ${esc(one.source)}${one.conversion ? `, ${(one.conversion.weight * 100).toFixed(0)}% ${esc(one.conversion.to)}` : ""}</div>`)}
+        ${card("Spread", `±${usd(one.spread)}`, `<div class="dim">${pct(one.spreadPct, false)} of price</div>`)}
+        ${card("Chain confidence", `±${usd(one.confidence)}`, '<div class="dim">clamped to 0.9%</div>')}
+        ${card("On-chain", usd(chain?.price), `<div class="dim ${tone(chain?.diffPct, 1)}">${chain ? `${pct(chain.diffPct)} vs index, ${age(chain.ageS)} old` : "not listed"}</div>`)}
+        ${card("Data age", age(one.ageS), `<div class="dim">oldest issuer used</div>`)}
+        ${one.lockedDiscountPct != null ? card("Locked vs listed", pct(one.lockedDiscountPct), '<div class="dim">locked claim against listed tokens</div>') : ""}
+      </div>
+      ${one.conversion ? `<p class="dim">Conversion: ${esc(one.conversion.from)} to ${esc(one.conversion.to)}, linear from ${esc(one.conversion.start.slice(0, 10))} to ${esc(one.conversion.end.slice(0, 10))}.</p>` : ""}
+      ${one.notes.map((n) => `<p class="dim">${esc(n)}</p>`).join("")}
+      ${sparkline(past.points)}
+      ${ATTR}
+    </section>
+    ${Object.entries(one.baskets).map(([name, b]) => basketTable(name, b, one.price)).join("")}
+    <section><h2>Replay a bad print</h2>
+      <div class="replay">
+        <select id="inject-id">${ids.map((id) => `<option ${replay?.startsWith(id + ":") ? "selected" : ""}>${esc(id)}</option>`).join("")}</select>
+        <label>× <input id="inject-factor" type="number" step="0.05" min="0.05" value="${replay ? esc(replay.split(":")[1]) : "1.45"}" style="width:6em"></label>
+        <button id="inject">Inject</button><button id="clear">Clear</button>
+        <span class="dim">Recomputes this view with one token's price multiplied; the live index is untouched.</span>
+      </div>
+    </section>`));
+  tabs.querySelectorAll("button").forEach((b) => b.onclick = () => { selected = b.dataset.key; replay = null; window.history.replaceState(null, "", `?symbol=${selected}`); render(); });
+  document.getElementById("inject").onclick = () => { replay = `${document.getElementById("inject-id").value}:${document.getElementById("inject-factor").value}`; render(); };
+  document.getElementById("clear").onclick = () => { replay = null; render(); };
+}
+
+render().catch((e) => document.getElementById("main").replaceChildren($(`<p class="bad">${esc(e.message)}</p>`)));
+setInterval(() => render().catch(() => {}), 15_000);
+</script>
+</body>
+</html>

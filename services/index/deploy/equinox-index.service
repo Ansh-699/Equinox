@@ -1,0 +1,24 @@
+# /etc/systemd/system/equinox-index.service
+# Install: copy the repo to /opt/equinox (services/index and config/ are read),
+# put the variables from services/index/.env.example in /etc/stockstream/index.env,
+# then: systemctl daemon-reload && systemctl enable --now equinox-index
+[Unit]
+Description=Equinox Index (CoinGecko issuer baskets)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=stockstream
+EnvironmentFile=-/etc/stockstream/index.env
+WorkingDirectory=/opt/equinox/services/index
+ExecStart=/usr/bin/node src/server.ts
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target
