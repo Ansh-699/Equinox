@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["programs/equinox"]
+members = ["programs/equinox", "programs/equinox-v2"]
 
 [profile.release]
 codegen-units = 1

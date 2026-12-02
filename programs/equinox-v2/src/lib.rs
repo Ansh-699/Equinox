@@ -1,0 +1,107 @@
+//! Equinox v2: one vault, one cross-margin account per user, books kept only
+//! in the MagicBlock rollup, and payouts bounded by a global checkpoint.
+//! See `README.md` for the account model, opcode table and invariants.
+#![no_std]
+
+pinocchio::nostd_panic_handler!();
+
+/// `[Seed; N]` for a PDA signer, from byte-slice expressions.
+#[macro_export]
+macro_rules! seeds {
+    ($($seed:expr),+ $(,)?) => {
+        [$(pinocchio::cpi::Seed::from(AsRef::<[u8]>::as_ref($seed))),+]
+    };
+}
+
+pub mod error;
+pub mod state;
+
+use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
+
+use crate::error::Error;
+
+include!(concat!(env!("OUT_DIR"), "/program_id.rs"));
+
+/// Opcodes. 19..=31 are reserved for part 2 (liquidation, funding,
+/// insurance and bad debt, LP vault, trading sessions, close paths).
+pub mod opcode {
+    pub const INIT_EXCHANGE: u8 = 0;
+    pub const SET_ROLES: u8 = 1;
+    pub const SET_PAUSE: u8 = 2;
+    pub const INIT_SINGLETONS: u8 = 3;
+    pub const OPEN_ACCOUNT: u8 = 4;
+    pub const DEPOSIT: u8 = 5;
+    pub const LIST_MARKET: u8 = 6;
+    pub const SET_MARKET: u8 = 7;
+    pub const CREATE_BOOK: u8 = 8;
+    pub const REINIT_BOOK: u8 = 9;
+    pub const POST_PRICE: u8 = 10;
+    pub const PLACE_ORDER: u8 = 11;
+    pub const CANCEL_ORDER: u8 = 12;
+    pub const CONSUME_EVENTS: u8 = 13;
+    pub const BEGIN_CHECKPOINT: u8 = 14;
+    pub const CHECKPOINT_USER: u8 = 15;
+    pub const FINISH_CHECKPOINT: u8 = 16;
+    pub const REQUEST_WITHDRAWAL: u8 = 17;
+    pub const PAY_WITHDRAWAL: u8 = 18;
+}
+
+pub fn process_instruction(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    data: &[u8],
+) -> ProgramResult {
+    if program_id != &ID {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    let _ = (accounts, data);
+    Err(Error::InvalidInstruction.into())
+}
+
+/// Little-endian instruction data reader.
+pub struct Reader<'a>(pub &'a [u8]);
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], ProgramError> {
+        if self.0.len() < N {
+            return Err(Error::InvalidInstruction.into());
+        }
+        let (head, tail) = self.0.split_at(N);
+        self.0 = tail;
+        Ok(head.try_into().map_err(|_| Error::InvalidInstruction)?)
+    }
+    pub fn u8(&mut self) -> Result<u8, ProgramError> {
+        Ok(self.take::<1>()?[0])
+    }
+    pub fn u16(&mut self) -> Result<u16, ProgramError> {
+        Ok(u16::from_le_bytes(self.take()?))
+    }
+    pub fn u32(&mut self) -> Result<u32, ProgramError> {
+        Ok(u32::from_le_bytes(self.take()?))
+    }
+    pub fn u64(&mut self) -> Result<u64, ProgramError> {
+        Ok(u64::from_le_bytes(self.take()?))
+    }
+    pub fn i64(&mut self) -> Result<i64, ProgramError> {
+        Ok(i64::from_le_bytes(self.take()?))
+    }
+    pub fn key(&mut self) -> Result<[u8; 32], ProgramError> {
+        self.take()
+    }
+}
+
+#[cfg(feature = "bpf-entrypoint")]
+mod entrypoint {
+    use pinocchio::{no_allocator, program_entrypoint, AccountView, Address, ProgramResult};
+
+    program_entrypoint!(process_instruction);
+    no_allocator!();
+
+    fn process_instruction(
+        program_id: &Address,
+        accounts: &mut [AccountView],
+        data: &[u8],
+    ) -> ProgramResult {
+        crate::process_instruction(program_id, accounts, data)
+    }
+}
