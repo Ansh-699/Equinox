@@ -14,6 +14,7 @@ macro_rules! seeds {
 }
 
 pub mod error;
+pub mod exchange;
 pub mod magicblock;
 pub mod state;
 
@@ -55,8 +56,18 @@ pub fn process_instruction(
     if program_id != &ID {
         return Err(ProgramError::IncorrectProgramId);
     }
-    let _ = (accounts, data);
-    Err(Error::InvalidInstruction.into())
+    let accounts: &[AccountView] = accounts;
+    let (&tag, rest) = data.split_first().ok_or(Error::InvalidInstruction)?;
+    let mut data = Reader(rest);
+    let data = &mut data;
+    use opcode::*;
+    match tag {
+        INIT_EXCHANGE => exchange::init_exchange(program_id, accounts, data),
+        SET_ROLES => exchange::set_roles(program_id, accounts, data),
+        SET_PAUSE => exchange::set_pause(program_id, accounts, data),
+        INIT_SINGLETONS => exchange::init_singletons(program_id, accounts),
+        _ => Err(Error::InvalidInstruction.into()),
+    }
 }
 
 /// Little-endian instruction data reader.
