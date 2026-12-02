@@ -16,6 +16,7 @@ macro_rules! seeds {
 pub mod error;
 pub mod exchange;
 pub mod magicblock;
+pub mod risk;
 pub mod state;
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
