@@ -9,11 +9,17 @@ use pinocchio_token::instructions::Transfer;
 
 use crate::{
     error::Error,
-    magicblock::{self, DelegationTail},
+    magicblock::{self, Commit, DelegationTail},
     risk,
     state::*,
     Reader,
 };
+
+/// `ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL`.
+pub const ASSOCIATED_TOKEN_PROGRAM_ID: Address = Address::new_from_array([
+    140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218,
+    255, 16, 132, 4, 142, 123, 216, 219, 233, 248, 89,
+]);
 
 /// 4 `OpenAccount`: `[owner (s,w), exchange, receipt (w), user (w), ticket
 /// (w), system_program]`, then in rollup mode delegation tails for the user
@@ -132,6 +138,134 @@ pub fn load_user<'a>(
     Ok(account)
 }
 
+/// 17 `RequestWithdrawal` (rollup, wallet signature only): `[owner (s),
+/// exchange, user (w), receipt, ticket (w), price_board, checkpoint (w),
+/// owner_token]`, then in rollup mode `[magic_context, fee_vault,
+/// magic_program]`. Data `amount u64`.
+///
+/// Debits the collateral after the health check, raises the ticket, and
+/// commits the ticket with a post-commit action that calls this program's
+/// `pay_withdrawal` on L1. `owner_token` is only named in that action; L1
+/// checks it is the owner's canonical USDC account.
+pub fn request_withdrawal(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [owner, exchange, user, receipt, ticket, board, checkpoint, owner_token, rest @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let amount = data.u64()?;
+    if !owner.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let state = load_exchange(exchange, program_id)?;
+    if state.pause & PAUSE_WITHDRAWALS != 0 {
+        return Err(Error::Paused.into());
+    }
+    let ckpt = load::<Checkpoint, 1>(checkpoint, &[CHECKPOINT_SEED], program_id, false)?;
+    if ckpt.in_progress != 0 {
+        return Err(Error::CheckpointInProgress.into());
+    }
+    let key = owner.address().to_bytes();
+    let account = load_user(program_id, &key, user, receipt, ticket)?;
+    let board = load::<PriceBoard, 1>(board, &[PRICE_BOARD_SEED], program_id, false)?;
+    let health = risk::health(account, board, now()?)?;
+    if health.stale {
+        return Err(Error::StalePrice.into());
+    }
+    if amount == 0 || i128::from(amount) > health.free(account.collateral) {
+        return Err(Error::InsufficientCollateral.into());
+    }
+    account.collateral = risk::to_i64(i128::from(account.collateral) - i128::from(amount))?;
+    account.withdraw_debited_total = account.withdraw_debited_total.checked_add(amount).ok_or(Error::ArithmeticOverflow)?;
+    let ticket_state = load_mut::<WithdrawTicket, 2>(ticket, &[TICKET_SEED, &key], program_id)?;
+    ticket_state.requested_total = account.withdraw_debited_total;
+
+    if state.rollup() {
+        let commit = Commit::parse(rest, checkpoint, &state.validator)?;
+        let bump = [ckpt.bump];
+        let seeds = crate::seeds!(CHECKPOINT_SEED, &bump);
+        let vault = Address::new_from_array(state.vault);
+        let vault_authority = Address::derive_address(&[VAULT_AUTHORITY_SEED], Some(state.vault_authority_bump), program_id);
+        commit.commit_with_action(
+            ticket,
+            &Signer::from(&seeds),
+            program_id,
+            &[crate::opcode::PAY_WITHDRAWAL],
+            &[
+                (exchange.address(), false),
+                (receipt.address(), true),
+                (user.address(), false),
+                (ticket.address(), false),
+                (checkpoint.address(), false),
+                (&vault, true),
+                (&vault_authority, false),
+                (owner_token.address(), true),
+                (&pinocchio_token::ID, false),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 18 `PayWithdrawal` (L1, permissionless; also the post-commit action):
+/// `[exchange, receipt (w), user, ticket, checkpoint, vault (w),
+/// vault_authority, owner_token (w), token_program]`; trailing accounts the
+/// delegation program appends to an action are ignored.
+///
+/// Pays `min(ticket.requested_total, cap) - receipt.paid_total`, where
+/// `cap = user.ckpt_limit + (receipt.deposited_total - user.ckpt_deposits)`
+/// read from the user's last committed checkpoint record, and only into the
+/// owner's associated token account. Refuses while that record is ahead of
+/// the last complete checkpoint. Paying is idempotent; anyone can call it
+/// again later for the remainder.
+pub fn pay_withdrawal(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [exchange, receipt, user, ticket, checkpoint, vault, vault_authority, owner_token, token_program, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let state = load_exchange(exchange, program_id)?;
+    if state.pause & PAUSE_WITHDRAWALS != 0 {
+        return Err(Error::Paused.into());
+    }
+    let owner = cast::<Receipt>(bytes(receipt))?.owner;
+    let receipt = load_mut::<Receipt, 2>(receipt, &[RECEIPT_SEED, &owner], program_id)?;
+    let account = load::<UserAccount, 2>(user, &[USER_SEED, &owner], program_id, true)?;
+    let ticket = load::<WithdrawTicket, 2>(ticket, &[TICKET_SEED, &owner], program_id, true)?;
+    let ckpt = load::<Checkpoint, 1>(checkpoint, &[CHECKPOINT_SEED], program_id, true)?;
+    if account.owner != owner || ticket.owner != owner || receipt.owner != owner {
+        return Err(Error::InvalidAccount.into());
+    }
+    if vault.address().to_bytes() != state.vault
+        || *vault_authority.address()
+            != Address::derive_address(&[VAULT_AUTHORITY_SEED], Some(state.vault_authority_bump), program_id)
+        || *token_program.address() != pinocchio_token::ID
+    {
+        return Err(Error::InvalidAccount.into());
+    }
+    let (canonical, _) = Address::find_program_address(
+        &[&owner, pinocchio_token::ID.as_ref(), &state.collateral_mint],
+        &ASSOCIATED_TOKEN_PROGRAM_ID,
+    );
+    if *owner_token.address() != canonical {
+        return Err(Error::InvalidAccount.into());
+    }
+    if account.ckpt_id > ckpt.complete_id {
+        return Err(Error::CheckpointAhead.into());
+    }
+    let amount = payable(account, ticket, receipt);
+    if amount == 0 {
+        return Ok(());
+    }
+    receipt.paid_total += amount;
+    let bump = [state.vault_authority_bump];
+    let seeds = crate::seeds!(VAULT_AUTHORITY_SEED, &bump);
+    Transfer::<&AccountView>::new(vault, owner_token, vault_authority, amount).invoke_signed(&[Signer::from(&seeds)])
+}
+
+/// `min(requested, cap) - paid`, floored at zero.
+pub fn payable(user: &UserAccount, ticket: &WithdrawTicket, receipt: &Receipt) -> u64 {
+    let deposits_since = receipt.deposited_total.saturating_sub(user.ckpt_deposits);
+    let cap = user.ckpt_limit.saturating_add(deposits_since);
+    ticket.requested_total.min(cap).saturating_sub(receipt.paid_total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +303,22 @@ mod tests {
         assert_eq!((user.collateral, user.withdraw_debited_total), (700, 300));
         touch(&mut user, &receipt, &ticket).unwrap();
         assert_eq!(user.collateral, 700);
+    }
+
+    #[test]
+    fn payable_is_capped_by_the_checkpoint_and_never_repays() {
+        let mut user = zeroed::<UserAccount>();
+        user.ckpt_limit = 400;
+        user.ckpt_deposits = 1_000;
+        let mut receipt = zeroed::<Receipt>();
+        receipt.deposited_total = 1_000;
+        let mut ticket = zeroed::<WithdrawTicket>();
+        ticket.requested_total = 600;
+        assert_eq!(payable(&user, &ticket, &receipt), 400);
+        receipt.paid_total = 400;
+        assert_eq!(payable(&user, &ticket, &receipt), 0);
+        // A later deposit is withdrawable without a new checkpoint.
+        receipt.deposited_total = 1_100;
+        assert_eq!(payable(&user, &ticket, &receipt), 100);
     }
 }

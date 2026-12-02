@@ -86,6 +86,8 @@ pub fn process_instruction(
         BEGIN_CHECKPOINT => checkpoint::begin(program_id, accounts),
         CHECKPOINT_USER => checkpoint::checkpoint_user(program_id, accounts),
         FINISH_CHECKPOINT => checkpoint::finish(program_id, accounts),
+        REQUEST_WITHDRAWAL => custody::request_withdrawal(program_id, accounts, data),
+        PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
