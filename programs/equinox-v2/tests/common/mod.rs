@@ -136,6 +136,8 @@ pub struct Env {
     /// Owners with an account, in creation order.
     pub owners: Vec<Address>,
     pub markets: Vec<Address>,
+    /// Every program instruction sent, for the client fixtures.
+    pub sent: Vec<Instruction>,
 }
 
 impl Env {
@@ -144,10 +146,10 @@ impl Env {
     pub fn new() -> Self {
         let mut svm = LiteSVM::new();
         svm.add_program_from_file(ID, program_path()).expect("build equinox_v2.so first");
-        let admin = Keypair::new();
+        let admin = Keypair::new_from_array([1; 32]);
         svm.airdrop(&admin.pubkey(), 1_000_000_000_000).unwrap();
-        let mint = Address::new_unique();
-        let mut env = Self { svm, admin, mint, now: START, owners: vec![], markets: vec![] };
+        let mint = Address::new_from_array([2; 32]);
+        let mut env = Self { svm, admin, mint, now: START, owners: vec![], markets: vec![], sent: vec![] };
         env.set_time(START);
         env.install(mint, vec![0; Mint::LEN], TOKENKEG);
         let admin_key = env.admin.pubkey();
@@ -227,6 +229,9 @@ impl Env {
 
     pub fn send(&mut self, instruction: Instruction, signers: &[&Keypair]) -> Result<TransactionMetadata, String> {
         self.svm.expire_blockhash();
+        if instruction.program_id == ID {
+            self.sent.push(instruction.clone());
+        }
         let message = Message::new(&[instruction], Some(&signers[0].pubkey()));
         let tx = Transaction::new(signers, message, self.svm.latest_blockhash());
         self.svm.send_transaction(tx).map_err(|f| format!("{:?} | {}", f.err, f.meta.pretty_logs()))
@@ -248,7 +253,10 @@ impl Env {
     /// A funded wallet with an open account and `tokens` USDC in its
     /// canonical associated token account.
     pub fn trader(&mut self, tokens: u64) -> Keypair {
-        let owner = Keypair::new();
+        self.trader_with(Keypair::new(), tokens)
+    }
+
+    pub fn trader_with(&mut self, owner: Keypair, tokens: u64) -> Keypair {
         self.svm.airdrop(&owner.pubkey(), 10_000_000_000).unwrap();
         let key = owner.pubkey();
         let ata = self.ata(&key);
