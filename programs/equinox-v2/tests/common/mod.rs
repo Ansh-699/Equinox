@@ -262,6 +262,24 @@ impl Env {
         result
     }
 
+    /// Opens a fund's accounts (0 insurance, 1 LP vault) and returns its
+    /// owner key.
+    pub fn open_fund(&mut self, kind: u8) -> Address {
+        let owner = fund_owner(kind, &ID);
+        self.open_fund_again(kind).expect("OpenFund");
+        self.owners.push(owner);
+        owner
+    }
+
+    pub fn open_fund_again(&mut self, kind: u8) -> Result<TransactionMetadata, String> {
+        let owner = fund_owner(kind, &ID);
+        let a = self.admin.pubkey();
+        self.send_admin(ix(
+            vec![OPEN_FUND, kind],
+            vec![ws(a), r(exchange()), w(receipt(&owner)), w(user(&owner)), w(ticket(&owner)), r(SYSTEM)],
+        ))
+    }
+
     pub fn deposit(&mut self, owner: &Keypair, amount: u64) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let mut data = vec![DEPOSIT];

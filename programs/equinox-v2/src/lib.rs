@@ -54,6 +54,7 @@ pub mod opcode {
     pub const REQUEST_WITHDRAWAL: u8 = 17;
     pub const PAY_WITHDRAWAL: u8 = 18;
     pub const UPDATE_FUNDING: u8 = 19;
+    pub const OPEN_FUND: u8 = 20;
 }
 
 pub fn process_instruction(
@@ -90,6 +91,7 @@ pub fn process_instruction(
         REQUEST_WITHDRAWAL => custody::request_withdrawal(program_id, accounts, data),
         PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
         UPDATE_FUNDING => funding::update_funding(program_id, accounts),
+        OPEN_FUND => custody::open_fund(program_id, accounts, data),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }

@@ -37,6 +37,19 @@ pub const PRICE_BOARD_SEED: &[u8] = b"prices";
 pub const MARKET_SEED: &[u8] = b"market";
 pub const BOOK_SEED: &[u8] = b"book";
 pub const RING_SEED: &[u8] = b"fills";
+/// Owner keys of the two program-owned cross-margin accounts. No account
+/// lives at these addresses and nobody can sign for them, so neither fund
+/// can ever request a withdrawal.
+pub const INSURANCE_SEED: &[u8] = b"insurance";
+pub const LP_VAULT_SEED: &[u8] = b"lp-vault";
+pub const FUND_INSURANCE: u8 = 0;
+pub const FUND_LP_VAULT: u8 = 1;
+
+/// The owner key of a fund's user account.
+pub fn fund_owner(kind: u8, program_id: &Address) -> Address {
+    let seed = if kind == FUND_INSURANCE { INSURANCE_SEED } else { LP_VAULT_SEED };
+    Address::find_program_address(&[seed], program_id).0
+}
 
 pub const MAX_MARKETS: usize = 64;
 pub const MAX_POSITIONS: usize = 8;

@@ -25,14 +25,40 @@ pub const ASSOCIATED_TOKEN_PROGRAM_ID: Address = Address::new_from_array([
 /// (w), system_program]`, then in rollup mode delegation tails for the user
 /// account and the ticket. The receipt stays on L1.
 pub fn open_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [owner, exchange, receipt, user, ticket, system, tails @ ..] = accounts else {
+    let [owner, exchange, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     if !owner.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
     let state = load_exchange(exchange, program_id)?;
-    let key = owner.address().as_ref();
+    open(program_id, state, owner, &owner.address().to_bytes(), rest)
+}
+
+/// 20 `OpenFund` (L1, admin): as `OpenAccount` with the admin paying, data
+/// `kind u8` (0 insurance, 1 LP vault). Opens the receipt, user account and
+/// ticket of the fund's owner key (`fund_owner`).
+pub fn open_fund(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [admin, exchange, rest @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let kind = data.u8()?;
+    let state = load_exchange(exchange, program_id)?;
+    if !admin.is_signer() || admin.address().to_bytes() != state.admin {
+        return Err(Error::Unauthorized.into());
+    }
+    if kind > FUND_LP_VAULT {
+        return Err(Error::InvalidInstruction.into());
+    }
+    open(program_id, state, admin, &fund_owner(kind, program_id).to_bytes(), rest)
+}
+
+/// Creates `[receipt, user, ticket]` for `owner_key`, paid by `payer`.
+fn open(program_id: &Address, state: &Exchange, payer: &AccountView, owner_key: &[u8; 32], accounts: &[AccountView]) -> ProgramResult {
+    let [receipt, user, ticket, system, tails @ ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let key = &owner_key[..];
     let (receipt_address, receipt_bump) = Address::find_program_address(&[RECEIPT_SEED, key], program_id);
     let (user_address, user_bump) = Address::find_program_address(&[USER_SEED, key], program_id);
     let (ticket_address, ticket_bump) = Address::find_program_address(&[TICKET_SEED, key], program_id);
@@ -40,29 +66,29 @@ pub fn open_account(program_id: &Address, accounts: &[AccountView]) -> ProgramRe
         return Err(Error::InvalidAccount.into());
     }
     let rb = [receipt_bump];
-    create_pda(owner, receipt, Receipt::LEN, program_id, &[Signer::from(&crate::seeds!(RECEIPT_SEED, key, &rb))])?;
-    init_header::<Receipt>(bytes_mut(receipt), receipt_bump)?.owner = owner.address().to_bytes();
+    create_pda(payer, receipt, Receipt::LEN, program_id, &[Signer::from(&crate::seeds!(RECEIPT_SEED, key, &rb))])?;
+    init_header::<Receipt>(bytes_mut(receipt), receipt_bump)?.owner = *owner_key;
 
     let ub = [user_bump];
     let user_seeds = crate::seeds!(USER_SEED, key, &ub);
     let user_signer = Signer::from(&user_seeds);
-    create_pda(owner, user, UserAccount::LEN, program_id, core::slice::from_ref(&user_signer))?;
+    create_pda(payer, user, UserAccount::LEN, program_id, core::slice::from_ref(&user_signer))?;
     let account = init_header::<UserAccount>(bytes_mut(user), user_bump)?;
-    account.owner = owner.address().to_bytes();
+    account.owner = *owner_key;
     account.positions = [Position::EMPTY; MAX_POSITIONS];
 
     let tb = [ticket_bump];
     let ticket_seeds = crate::seeds!(TICKET_SEED, key, &tb);
     let ticket_signer = Signer::from(&ticket_seeds);
-    create_pda(owner, ticket, WithdrawTicket::LEN, program_id, core::slice::from_ref(&ticket_signer))?;
-    init_header::<WithdrawTicket>(bytes_mut(ticket), ticket_bump)?.owner = owner.address().to_bytes();
+    create_pda(payer, ticket, WithdrawTicket::LEN, program_id, core::slice::from_ref(&ticket_signer))?;
+    init_header::<WithdrawTicket>(bytes_mut(ticket), ticket_bump)?.owner = *owner_key;
 
     if state.rollup() {
         let validator = Address::new_from_array(state.validator);
         let first = DelegationTail::parse(tails)?;
         let second = DelegationTail::parse(tails.get(5..).unwrap_or(&[]))?;
-        magicblock::delegate(program_id, user, &[USER_SEED, key], &user_signer, owner, system, &first, &validator)?;
-        magicblock::delegate(program_id, ticket, &[TICKET_SEED, key], &ticket_signer, owner, system, &second, &validator)?;
+        magicblock::delegate(program_id, user, &[USER_SEED, key], &user_signer, payer, system, &first, &validator)?;
+        magicblock::delegate(program_id, ticket, &[TICKET_SEED, key], &ticket_signer, payer, system, &second, &validator)?;
     }
     Ok(())
 }
