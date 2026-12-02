@@ -30,6 +30,9 @@ pub enum EquinoxError {
     SelfTradeAborted = 0x6019,
     MagicBlockClusterTooLarge = 0x601A,
     V3BookFull = 0x601B,
+    MarketHalted = 0x601C,
+    MarketCloseOnly = 0x601D,
+    MarketNotEmpty = 0x601E,
 }
 
 impl From<EquinoxError> for ProgramError {

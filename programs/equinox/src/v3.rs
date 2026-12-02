@@ -130,6 +130,28 @@ pub const V3_CORE_KEEPER_OFFSET: usize = 1728;
 /// Price reporter for a market without a Pyth feed (all zeroes = none; Pyth markets
 /// never have one). Its updates are bounded per second in `report_price_v3`.
 pub const V3_CORE_PRICE_REPORTER_OFFSET: usize = 1760;
+/// Admin trading restriction, set only by the market authority
+/// (`teardown::set_v3_admin_mode`). The oracle rewrites `mode` on every
+/// update, so the admin switch lives in its own byte. 0 on every existing core.
+pub const V3_CORE_ADMIN_MODE_OFFSET: usize = 1792;
+pub const V3_ADMIN_OPEN: u8 = 0;
+/// Reduce-only orders, cancels, liquidations and withdrawals only.
+pub const V3_ADMIN_CLOSE_ONLY: u8 = 1;
+/// No orders, liquidations, funding or withdrawals; cancels still work.
+pub const V3_ADMIN_HALTED: u8 = 2;
+
+pub(crate) fn v3_admin_mode(core: &[u8]) -> u8 {
+    core.get(V3_CORE_ADMIN_MODE_OFFSET)
+        .copied()
+        .unwrap_or(V3_ADMIN_OPEN)
+}
+
+pub(crate) fn reject_if_halted(core: &[u8]) -> ProgramResult {
+    if v3_admin_mode(core) == V3_ADMIN_HALTED {
+        return Err(EquinoxError::MarketHalted.into());
+    }
+    Ok(())
+}
 
 /// True when `signer` is the market authority or the configured keeper.
 pub fn is_v3_operator(core: &[u8], signer: &[u8; 32]) -> bool {
@@ -197,6 +219,16 @@ fn set_core_key(
     offset: usize,
     key: [u8; 32],
 ) -> ProgramResult {
+    authority_core(program_id, accounts)?[offset..offset + 32].copy_from_slice(&key);
+    Ok(())
+}
+
+/// `[core (writable), market authority (signer)]`: the core's bytes once the
+/// signer is checked against the core's market authority.
+pub(crate) fn authority_core<'a>(
+    program_id: &Address,
+    accounts: &'a mut [AccountView],
+) -> Result<&'a mut [u8], ProgramError> {
     if accounts.len() != 2 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
@@ -218,8 +250,7 @@ fn set_core_key(
     if bytes[V3_CORE_MARKET_AUTHORITY_OFFSET..V3_CORE_MARKET_AUTHORITY_OFFSET + 32] != authority {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    bytes[offset..offset + 32].copy_from_slice(&key);
-    Ok(())
+    Ok(bytes)
 }
 
 /// Accounts: `[core (writable), market authority (signer)]`. Runs wherever the
@@ -1659,6 +1690,7 @@ pub fn update_funding_v3(
     else {
         return Err(ProgramError::InvalidInstructionData);
     };
+    reject_if_halted(unsafe { accounts[0].borrow_unchecked() })?;
     let signer = &accounts[V3_SIGNER_ACCOUNT_INDEX];
     if !signer.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
@@ -3440,6 +3472,7 @@ pub fn liquidate_v3(
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     validate_execution_bundle(program_id, &accounts[..V3_EXECUTION_BUNDLE_LEN], true)?;
+    reject_if_halted(unsafe { accounts[0].borrow_unchecked() })?;
     let signer = &accounts[V3_SIGNER_ACCOUNT_INDEX];
     if !signer.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
@@ -3591,6 +3624,13 @@ fn place_order_v3_with_action(
     }
     let snapshot_index = optional_snapshot_index(accounts);
     let now = fresh_v3_execution_time_with_snapshot(program_id, accounts, snapshot_index)?;
+    match v3_admin_mode(unsafe { accounts[0].borrow_unchecked() }) {
+        V3_ADMIN_HALTED => return Err(EquinoxError::MarketHalted.into()),
+        V3_ADMIN_CLOSE_ONLY if order.flags & 4 == 0 => {
+            return Err(EquinoxError::MarketCloseOnly.into())
+        }
+        _ => {}
+    }
     let (seat_before, _, _) = v3_trade_seat(accounts, order.seat_index)?;
     let funding_accumulator = core_i128(
         unsafe { accounts[0].borrow_unchecked() },
@@ -4338,6 +4378,7 @@ pub fn withdraw_collateral_v3(
         }
     }
     validate_v3_withdrawal_readiness(program_id, &accounts[..V3_EXECUTION_BUNDLE_LEN])?;
+    reject_if_halted(unsafe { accounts[0].borrow_unchecked() })?;
     let authority = &accounts[V3_EXECUTION_BUNDLE_LEN];
     if !authority.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
@@ -4532,6 +4573,7 @@ pub fn request_withdrawal_v3(
     }
     let core_key = validate_event_core(program_id, &accounts[0])?;
     let core_bytes = unsafe { accounts[0].borrow_unchecked() };
+    reject_if_halted(core_bytes)?;
     if core_bytes[V3_CORE_DELEGATION_STATUS_OFFSET] != DelegationStatus::Delegated as u8 {
         return Err(EquinoxError::CustodyViolation.into());
     }

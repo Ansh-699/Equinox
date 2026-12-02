@@ -142,13 +142,57 @@ The safe settings are sBPF v3, no panic locations, and inline threshold 25. Opt 
 
 ### Before mainnet (program and keeper changes)
 
-1. **Teardown instructions, all authority-only, each with a recipient-is-not-the-account check:**
-   - **`CloseV3Market`:** requires an undelegated core, an idle commit phase, an empty book, no occupied seats and zero fee and insurance balances. It drains all 27 accounts, zeroes them and assigns them to the System Program.
-   - **`CloseV3Vault`:** PDA-signed `CloseAccount`, requiring a zero balance.
-   - **Oracle-snapshot close.**
-   - **Receipt close**, signed by the trader.
-   - **Optional `SweepExcessRent`:** moves lamports above the current minimum out of undelegated market accounts after a rent cut.
-2. **The v3 admin gap the close depends on:** pause and close-only, plus protocol-fee and insurance withdrawal.
+Items 1 and 2 are built on `exp/slim-place-order` (`src/teardown.rs`, opcodes 68–72):
+
+| Opcode | Instruction | Where | Rules |
+|---|---|---|---|
+| 68 | `SetV3AdminMode` | Rollup or L1 | Market authority only. Admin mode 0 is open, 1 is close-only, 2 is halted. |
+| 69 | `WithdrawV3ProtocolFees` | L1, after undelegation | See below. |
+| 70 | `WithdrawV3Insurance` | L1, after undelegation | Same rules as 69, for the insurance ledger. |
+| 71 | `CloseV3Market` | L1, after undelegation | See below. |
+| 72 | `CloseV3Receipt` | L1 | Trader closes a deposit or payout receipt once the market is a tombstone. |
+
+**Admin mode (68)** lives in its own core byte (1792). The oracle rewrites `mode` on every update, so it cannot be used for this.
+- **Close-only** accepts only reduce-only orders. Cancels, liquidations and withdrawals continue.
+- **Halted** blocks orders, liquidations, funding and both withdrawal paths. Cancels still work.
+
+**Fee and insurance withdrawal (69, 70)** require:
+- the market authority;
+- a restored, committed and reconciled bundle;
+- an amount no larger than the ledger;
+- a vault that still covers every trader claim after the payout.
+
+**`CloseV3Market` (71)** requires:
+- the market authority;
+- a `NotDelegated` or `Restored` core;
+- zero trader liability, fees and insurance;
+- empty books, no seat holding collateral, a position, reserved margin or orders;
+- an empty vault.
+
+It closes:
+- the vault, by a PDA-signed `CloseAccount`;
+- the oracle snapshot, which must be the market's own;
+- all 26 child accounts, all to the authority.
+
+The core becomes an 8-byte tombstone (`STKMKX03`) so the PDA can never host a market again. Old receipts are cumulative counters, and a fresh market at the same address would let them credit or pay out twice.
+
+**Tests:**
+- `tests/runtime_v3_teardown.rs`: 5 LiteSVM tests. One tries to regrow a funded tombstone and confirms it fails.
+- 20 of 20 seeded bugs, one per guard, fail them.
+- The place-order differential test still matches byte for byte.
+- The full suite passes (35 targets, 383 tests).
+- Program: 568,880 bytes, 16.5 KB more than without these instructions.
+
+**Skipped:**
+- **`SweepExcessRent`.** It needs an undelegated market, and undelegating burns the 0.06–0.09 SOL delegation deposit. Closing already returns the excess.
+
+**Known limits:**
+- **No forced settlement.** A trader who never closes a position or withdraws blocks `CloseV3Market`. A forced settlement instruction at the mark price would be needed.
+- **Fee withdrawal needs an undelegated market.** So fees come out at teardown, or on a rare planned undelegation.
+- **No clients yet.** The TypeScript client, keeper and runbook scripts do not call these instructions.
+
+Still to do:
+
 3. **Drop the legacy code** and keep this branch's `risk.rs` outlining: about 300–340 KB instead of 583 KB.
 4. **Keeper commits only accounts whose bytes changed** since the last commit.
 5. **Decide the book page count.**
@@ -180,12 +224,13 @@ The safe settings are sBPF v3, no panic locations, and inline threshold 25. Opt 
 
 ### Teardown (in this order)
 
-1. Pause the market, set it close-only, and let traders close and withdraw.
-2. Withdraw protocol fees and insurance.
-3. Commit and undelegate. The delegation deposit is consumed here, and the core's leftover commit float returns with the core.
-4. Close the market, the vault and the oracle snapshot. This returns about 1.203 SOL per market plus the leftover float.
-5. Close the program: `solana program close <ID> --recipient <you> --bypass-warning`. This returns the whole ProgramData balance; the 0.0008 SOL stub stays.
-6. Run `solana program show --buffers` and close any leftovers.
+1. Set close-only: `SetV3AdminMode` with mode 1 (opcode 68), sent to the rollup. Let traders close positions and withdraw.
+2. Commit and undelegate. The delegation deposit is consumed here, and the core's leftover commit float returns with the core.
+3. Reconcile the vault, then withdraw protocol fees (69) and insurance (70) to the authority's token account.
+4. `CloseV3Market` (71). This returns about 1.203 SOL per market plus the leftover float, and closes the vault and the oracle snapshot.
+5. Traders reclaim their deposit and payout receipts (72).
+6. Close the program: `solana program close <ID> --recipient <you> --bypass-warning`. This returns the whole ProgramData balance; the 0.0008 SOL stub stays.
+7. Run `solana program show --buffers` and close any leftovers.
 
 **Worked example, 3 markets, deployed today:**
 - **Deposited:** about 5.34 SOL.

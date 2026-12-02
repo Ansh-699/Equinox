@@ -92,6 +92,20 @@ pub const SET_V3_PRICE_REPORTER: u8 = 66;
 /// Data: `[67, price:i64, confidence:u64, publish_timestamp:u64]`.
 /// Accounts: `[snapshot (writable), core, reporter (signer)]`.
 pub const REPORT_PRICE_V3: u8 = 67;
+/// Market authority sets the admin trading restriction (0 open, 1 close-only,
+/// 2 halted). Data: `[68, mode]`. Accounts: `[core (writable), authority (signer)]`.
+pub const SET_V3_ADMIN_MODE: u8 = 68;
+/// Market authority withdraws protocol fees on L1 after undelegation.
+/// Data: `[69, amount: u64]`. Accounts: see `teardown::withdraw_v3_ledger`.
+pub const WITHDRAW_V3_PROTOCOL_FEES: u8 = 69;
+/// Same as 69 for the insurance fund. Data: `[70, amount: u64]`.
+pub const WITHDRAW_V3_INSURANCE: u8 = 70;
+/// Market authority closes an empty, undelegated market and takes its rent.
+/// Data: `[71]`. Accounts: see `teardown::close_v3_market`.
+pub const CLOSE_V3_MARKET: u8 = 71;
+/// A trader closes a deposit or payout receipt of a closed market.
+/// Data: `[72]`. Accounts: `[receipt (writable), trader (signer, writable), core]`.
+pub const CLOSE_V3_RECEIPT: u8 = 72;
 pub const COMMIT_MARKET: u8 = 14;
 pub const COMMIT_AND_UNDELEGATE: u8 = 15;
 /// Reserved: the real external-undelegate callback uses the delegation
@@ -304,6 +318,17 @@ pub enum EquinoxInstruction {
         confidence: u64,
         publish_timestamp: u64,
     },
+    SetV3AdminMode {
+        mode: u8,
+    },
+    WithdrawV3ProtocolFees {
+        amount: u64,
+    },
+    WithdrawV3Insurance {
+        amount: u64,
+    },
+    CloseV3Market,
+    CloseV3Receipt,
     WithdrawCollateralV3 {
         seat_index: u16,
         amount: u64,
@@ -617,6 +642,19 @@ impl EquinoxInstruction {
                 publish_timestamp: read_u64(data, 17)
                     .ok_or(ProgramError::InvalidInstructionData)?,
             }),
+            Some(SET_V3_ADMIN_MODE) if data.len() == 2 => {
+                Ok(Self::SetV3AdminMode { mode: data[1] })
+            }
+            Some(WITHDRAW_V3_PROTOCOL_FEES) if data.len() == 9 => {
+                Ok(Self::WithdrawV3ProtocolFees {
+                    amount: read_u64(data, 1).ok_or(ProgramError::InvalidInstructionData)?,
+                })
+            }
+            Some(WITHDRAW_V3_INSURANCE) if data.len() == 9 => Ok(Self::WithdrawV3Insurance {
+                amount: read_u64(data, 1).ok_or(ProgramError::InvalidInstructionData)?,
+            }),
+            Some(CLOSE_V3_MARKET) if data.len() == 1 => Ok(Self::CloseV3Market),
+            Some(CLOSE_V3_RECEIPT) if data.len() == 1 => Ok(Self::CloseV3Receipt),
             Some(SET_V3_KEEPER) if data.len() == 33 => Ok(Self::SetV3Keeper {
                 keeper: data[1..33]
                     .try_into()

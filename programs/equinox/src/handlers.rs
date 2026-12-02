@@ -136,7 +136,7 @@ pub(crate) fn current_unix_timestamp() -> Result<i64, ProgramError> {
     }
 }
 
-fn current_rent() -> Result<pinocchio::sysvars::rent::Rent, ProgramError> {
+pub(crate) fn current_rent() -> Result<pinocchio::sysvars::rent::Rent, ProgramError> {
     #[cfg(any(target_os = "solana", target_arch = "bpf"))]
     {
         pinocchio::sysvars::rent::Rent::get()
@@ -478,6 +478,19 @@ pub fn dispatch(
             confidence,
             publish_timestamp,
         } => oracle::report_price_v3(program_id, accounts, price, confidence, publish_timestamp),
+        EquinoxInstruction::SetV3AdminMode { mode } => {
+            crate::teardown::set_v3_admin_mode(program_id, accounts, mode)
+        }
+        EquinoxInstruction::WithdrawV3ProtocolFees { amount } => {
+            crate::teardown::withdraw_v3_ledger(program_id, accounts, amount, false)
+        }
+        EquinoxInstruction::WithdrawV3Insurance { amount } => {
+            crate::teardown::withdraw_v3_ledger(program_id, accounts, amount, true)
+        }
+        EquinoxInstruction::CloseV3Market => crate::teardown::close_v3_market(program_id, accounts),
+        EquinoxInstruction::CloseV3Receipt => {
+            crate::teardown::close_v3_receipt(program_id, accounts)
+        }
         EquinoxInstruction::DepositCollateralV3 { seat_index, amount } => {
             crate::v3::deposit_collateral_v3(program_id, accounts, seat_index, amount)
         }
