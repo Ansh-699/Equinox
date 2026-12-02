@@ -1,0 +1,20 @@
+# /etc/systemd/system/equinox-health.service  (run by equinox-health.timer)
+# Read-only checks; exits 1 and alerts when something stopped landing.
+# Put ALERT_WEBHOOK=https://ntfy.sh/<private-topic> (and any MAX_* limits) in
+# /etc/stockstream/health.env; the repo checkout is /opt/equinox.
+[Unit]
+Description=Equinox health check
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=stockstream
+EnvironmentFile=-/etc/stockstream/health.env
+Environment=MM_STATUS_URL=http://127.0.0.1:8080/v1/mm/status
+WorkingDirectory=/opt/equinox
+ExecStart=/usr/bin/node scripts/health-check.mjs
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

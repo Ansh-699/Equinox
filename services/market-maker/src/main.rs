@@ -51,7 +51,7 @@ fn keypair(name: &str) -> Result<Keypair> {
 }
 
 async fn status(state: Arc<Mutex<Status>>) -> impl IntoResponse {
-    let body = serde_json::to_string(&*state.lock().await).unwrap_or_else(|_| "{}".into());
+    let body = serde_json::to_string(&state.lock().await.served(equinox_market_maker::maker::now_ms())).unwrap_or_else(|_| "{}".into());
     ([(header::CONTENT_TYPE, "application/json"), (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::CACHE_CONTROL, "no-store")], body)
 }
 
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
     let market_api = env("MARKET_API_URL").or_else(|| Some(DEFAULT_MARKET_API.to_string()));
     let tick = Duration::from_millis(env("MM_TICK_MS").and_then(|v| v.parse().ok()).unwrap_or(400));
 
-    let state = Arc::new(Mutex::new(Status { colo: env("MM_REGION"), ..Status::default() }));
+    let state = Arc::new(Mutex::new(Status { colo: env("MM_REGION"), started_at: equinox_market_maker::maker::now_ms(), ..Status::default() }));
     // Every completed transaction, as it completes, for the browsers' live panel.
     let (live, _) = tokio::sync::broadcast::channel::<equinox_market_maker::maker::ErTx>(512);
     let l1_url = env("SOLANA_RPC_URL").unwrap_or_else(|| "https://api.devnet.solana.com".into());

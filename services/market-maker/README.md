@@ -137,6 +137,14 @@ SOL for rollup fees.
   code (the `equinox` crate is a path dependency) and liquidates the ones
   under maintenance margin.
 
+The status JSON reports `running` only while the maker has ticked in the last
+30 s, and `healthy` with `healthReasons`: a reporter market whose last price
+post landed on chain more than 120 s ago (or never, two minutes after start),
+or whose source stopped. `scripts/health-check.mjs` checks the same from
+outside, plus wallet balances, snapshot, source and commit ages; run it every
+minute with `deploy/equinox-health.timer` and set `ALERT_WEBHOOK` (plain text,
+an ntfy topic works) in `/etc/stockstream/health.env`.
+
 The status JSON gains a `keeper` object (commits, last sequence, pause length,
 funding steps, liquidations, errors).
 

@@ -112,7 +112,12 @@ pub struct ErTx {
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    /// The process is up and the maker ticked within `TICK_STALE_MS` (as served).
     pub running: bool,
+    /// Nothing below is failing; `health_reasons` says what is (as served).
+    pub healthy: bool,
+    pub health_reasons: Vec<String>,
+    pub started_at: u64,
     pub ticks: u64,
     pub quotes: u64,
     pub takes: u64,
@@ -137,9 +142,46 @@ pub struct Status {
     pub markets: std::collections::BTreeMap<String, MarketStatus>,
 }
 
+/// No maker tick for this long: the loop is stuck.
+const TICK_STALE_MS: u64 = 30_000;
+/// A reporter market's last landed price post older than this (or none this long after start).
+const LANDED_STALE_MS: u64 = 120_000;
+
 impl Status {
     pub fn market(&mut self, symbol: &str) -> &mut MarketStatus {
         self.markets.entry(symbol.to_string()).or_default()
+    }
+
+    /// What is not landing as of `now`: empty when healthy. Counts what reached
+    /// the chain (ticks, landed price posts), never attempts.
+    pub fn health(&self, now: u64) -> Vec<String> {
+        let mut reasons = Vec::new();
+        let tick_age = now.saturating_sub(self.last_tick_at.unwrap_or(self.started_at));
+        if tick_age > TICK_STALE_MS {
+            reasons.push(format!("no maker tick for {} s", tick_age / 1_000));
+        }
+        for (symbol, market) in &self.markets {
+            let Some(reporter) = &market.reporter else { continue };
+            if let Some(stopped) = &reporter.stopped {
+                reasons.push(format!("{symbol}: price source stopped: {stopped}"));
+                continue;
+            }
+            match reporter.last_landed_at {
+                Some(at) if now.saturating_sub(at) > LANDED_STALE_MS => reasons.push(format!("{symbol}: last price post landed {} s ago", now.saturating_sub(at) / 1_000)),
+                None if now.saturating_sub(self.started_at) > LANDED_STALE_MS => reasons.push(format!("{symbol}: no price post has landed since start")),
+                _ => {}
+            }
+        }
+        reasons
+    }
+
+    /// The status as served: `running` and `healthy` reflect what landed recently.
+    pub fn served(&self, now: u64) -> Status {
+        let mut served = self.clone();
+        served.health_reasons = self.health(now);
+        served.healthy = served.health_reasons.is_empty();
+        served.running = self.running && self.last_tick_at.is_some_and(|at| now.saturating_sub(at) <= TICK_STALE_MS);
+        served
     }
 }
 
@@ -518,5 +560,59 @@ mod tests {
         // The source stopped (degraded or stale index): stand down whatever the price.
         assert_eq!(stand_down(13_970_000, Some(13_970_000), true), Some("price source stale"));
         assert_eq!(stand_down(0, Some(13_970_000), false), Some("price walking to target"));
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use crate::reporter::ReporterStatus;
+
+    const NOW: u64 = 1_796_240_000_000;
+
+    fn live() -> Status {
+        let mut status = Status { running: true, started_at: NOW - 3_600_000, last_tick_at: Some(NOW - 1_000), ..Status::default() };
+        status.market("SPACEX-PERP").reporter = Some(ReporterStatus { last_landed_at: Some(NOW - 5_000), ..ReporterStatus::default() });
+        status.market("TSLA-PERP");
+        status
+    }
+
+    #[test]
+    fn healthy_while_ticks_and_price_posts_land() {
+        assert_eq!(live().health(NOW), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unhealthy_when_nothing_has_landed_recently() {
+        let mut status = live();
+        status.last_tick_at = Some(NOW - 31_000);
+        assert_eq!(status.health(NOW), vec!["no maker tick for 31 s".to_string()]);
+
+        let mut status = live();
+        status.market("SPACEX-PERP").reporter.as_mut().unwrap().last_landed_at = Some(NOW - 121_000);
+        assert_eq!(status.health(NOW), vec!["SPACEX-PERP: last price post landed 121 s ago".to_string()]);
+
+        let mut status = live();
+        status.market("SPACEX-PERP").reporter.as_mut().unwrap().stopped = Some("index is 900 s old (limit 600 s)".into());
+        assert_eq!(status.health(NOW), vec!["SPACEX-PERP: price source stopped: index is 900 s old (limit 600 s)".to_string()]);
+
+        // Never landed: fine for the first two minutes after a start, then a problem.
+        let mut status = live();
+        status.market("SPACEX-PERP").reporter.as_mut().unwrap().last_landed_at = None;
+        status.started_at = NOW - 60_000;
+        assert!(status.health(NOW).is_empty());
+        status.started_at = NOW - 121_000;
+        assert_eq!(status.health(NOW), vec!["SPACEX-PERP: no price post has landed since start".to_string()]);
+    }
+
+    #[test]
+    fn the_served_status_says_so() {
+        let mut status = live();
+        status.last_tick_at = Some(NOW - 600_000);
+        let served = status.served(NOW);
+        assert!(!served.running && !served.healthy);
+        assert_eq!(served.health_reasons.len(), 1);
+        let served = live().served(NOW);
+        assert!(served.running && served.healthy);
     }
 }
