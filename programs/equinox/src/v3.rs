@@ -134,6 +134,9 @@ pub const V3_CORE_PRICE_REPORTER_OFFSET: usize = 1760;
 /// (`teardown::set_v3_admin_mode`). The oracle rewrites `mode` on every
 /// update, so the admin switch lives in its own byte. 0 on every existing core.
 pub const V3_CORE_ADMIN_MODE_OFFSET: usize = 1792;
+/// Losses `teardown::settle_v3_pnl` has collected and not yet paid to winners
+/// (i128). 0 on every existing core.
+pub const V3_CORE_PNL_POOL_OFFSET: usize = 1808;
 pub const V3_ADMIN_OPEN: u8 = 0;
 /// Reduce-only orders, cancels, liquidations and withdrawals only.
 pub const V3_ADMIN_CLOSE_ONLY: u8 = 1;

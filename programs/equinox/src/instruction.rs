@@ -106,6 +106,10 @@ pub const CLOSE_V3_MARKET: u8 = 71;
 /// A trader closes a deposit or payout receipt of a closed market.
 /// Data: `[72]`. Accounts: `[receipt (writable), trader (signer, writable), core]`.
 pub const CLOSE_V3_RECEIPT: u8 = 72;
+/// Anyone moves a flat seat's realized PnL into its collateral once the market
+/// is close-only or halted. Data: `[73, seat_index: u16]`. Accounts:
+/// `[core (writable), seat_shard (writable)]`.
+pub const SETTLE_V3_PNL: u8 = 73;
 pub const COMMIT_MARKET: u8 = 14;
 pub const COMMIT_AND_UNDELEGATE: u8 = 15;
 /// Reserved: the real external-undelegate callback uses the delegation
@@ -329,6 +333,9 @@ pub enum EquinoxInstruction {
     },
     CloseV3Market,
     CloseV3Receipt,
+    SettleV3Pnl {
+        seat_index: u16,
+    },
     WithdrawCollateralV3 {
         seat_index: u16,
         amount: u64,
@@ -655,6 +662,9 @@ impl EquinoxInstruction {
             }),
             Some(CLOSE_V3_MARKET) if data.len() == 1 => Ok(Self::CloseV3Market),
             Some(CLOSE_V3_RECEIPT) if data.len() == 1 => Ok(Self::CloseV3Receipt),
+            Some(SETTLE_V3_PNL) if data.len() == 3 => Ok(Self::SettleV3Pnl {
+                seat_index: read_u16(data, 1).ok_or(ProgramError::InvalidInstructionData)?,
+            }),
             Some(SET_V3_KEEPER) if data.len() == 33 => Ok(Self::SetV3Keeper {
                 keeper: data[1..33]
                     .try_into()

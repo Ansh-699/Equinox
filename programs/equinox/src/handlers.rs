@@ -491,6 +491,9 @@ pub fn dispatch(
         EquinoxInstruction::CloseV3Receipt => {
             crate::teardown::close_v3_receipt(program_id, accounts)
         }
+        EquinoxInstruction::SettleV3Pnl { seat_index } => {
+            crate::teardown::settle_v3_pnl(program_id, accounts, seat_index)
+        }
         EquinoxInstruction::DepositCollateralV3 { seat_index, amount } => {
             crate::v3::deposit_collateral_v3(program_id, accounts, seat_index, amount)
         }

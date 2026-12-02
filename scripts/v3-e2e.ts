@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import {
   AddressLookupTableProgram, ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY,
-  Transaction, TransactionMessage, VersionedTransaction, type TransactionInstruction,
+  Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
 import { getOrCreateAssociatedTokenAccount, mintTo, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { loadPythKeeperConfig, PythKeeper } from "../lib/server/pyth-keeper";
@@ -87,6 +87,19 @@ function readSnapshot(data: Buffer) {
 
 let keeper: PythKeeper | undefined;
 async function refreshSnapshot() {
+  // V3_REPORTER_PRICE (at exponent -5): a reporter-priced market whose reporter is
+  // the maker key posts this price (opcode 67) instead of a Pyth update.
+  if (process.env.V3_REPORTER_PRICE) {
+    const previous = readSnapshot((await L1.getAccountInfo(snapshot, "confirmed"))!.data).publishTime;
+    const data = Buffer.alloc(25);
+    data[0] = 67;
+    data.writeBigInt64LE(BigInt(process.env.V3_REPORTER_PRICE), 1);
+    data.writeBigUInt64LE(BigInt(Math.max(Math.floor(Date.now() / 1000) - 1, previous + 1)), 17);
+    await send(L1, "L1 reporter price", [new TransactionInstruction({ programId: new PublicKey(deployment.programId), data, keys: [
+      { pubkey: snapshot, isSigner: false, isWritable: true }, { pubkey: core, isSigner: false, isWritable: false }, { pubkey: maker.publicKey, isSigner: true, isWritable: false },
+    ] })], [maker]);
+    return readSnapshot((await L1.getAccountInfo(snapshot, "confirmed"))!.data);
+  }
   if (!keeper) {
     const treasury = new PublicKey((await L1.getAccountInfo(PYTH_STORAGE))!.data.subarray(40, 72));
     keeper = new PythKeeper(loadPythKeeperConfig({

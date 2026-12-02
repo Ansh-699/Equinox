@@ -12,17 +12,20 @@ use equinox::{
         RECEIPT_SIZE,
     },
     registry::{INSTRUMENT_DISCRIMINATOR, INSTRUMENT_SIZE},
+    state::TRADER_SEAT_SIZE,
     teardown::V3_CORE_TOMBSTONE,
     v3::{
         derive_book_page_v3, derive_event_shard_v3, derive_market_core_v3,
         derive_oracle_snapshot_v3, derive_seat_shard_v3, initialize_book_page_metadata,
         initialize_v3_risk_config, V3_BOOK_PAGES_PER_SIDE, V3_BOOK_PAGE_SIZE,
         V3_CORE_ADMIN_MODE_OFFSET, V3_CORE_DELEGATION_STATUS_OFFSET,
-        V3_CORE_INSURANCE_BALANCE_OFFSET, V3_CORE_MARKET_AUTHORITY_OFFSET, V3_CORE_MODE_OFFSET,
-        V3_CORE_ORACLE_PRICE_OFFSET, V3_CORE_ORACLE_VALID_OFFSET,
-        V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET, V3_CORE_VAULT_LIABILITY_OFFSET, V3_EVENT_SHARD_SIZE,
-        V3_MARKET_CORE_SIZE, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET, V3_SEAT_BASE_POSITION_OFFSET,
-        V3_SEAT_OCCUPANCY_OFFSET, V3_SEAT_QUOTE_ENTRY_VALUE_OFFSET, V3_SEAT_SHARD_SIZE,
+        V3_CORE_FUNDING_ACCUMULATOR_OFFSET, V3_CORE_INSURANCE_BALANCE_OFFSET,
+        V3_CORE_MARKET_AUTHORITY_OFFSET, V3_CORE_MODE_OFFSET, V3_CORE_ORACLE_PRICE_OFFSET,
+        V3_CORE_ORACLE_VALID_OFFSET, V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET,
+        V3_CORE_VAULT_LIABILITY_OFFSET, V3_EVENT_SHARD_SIZE, V3_MARKET_CORE_SIZE,
+        V3_SEAT_AVAILABLE_COLLATERAL_OFFSET, V3_SEAT_BASE_POSITION_OFFSET,
+        V3_SEAT_OCCUPANCY_OFFSET, V3_SEAT_OPEN_ORDER_COUNT_OFFSET,
+        V3_SEAT_QUOTE_ENTRY_VALUE_OFFSET, V3_SEAT_REALIZED_PNL_OFFSET, V3_SEAT_SHARD_SIZE,
         V3_SEAT_TRADER_OFFSET,
     },
     ID,
@@ -318,6 +321,7 @@ impl Env {
             AccountMeta::new(self.vault, false),
             AccountMeta::new_readonly(self.vault_authority, false),
             AccountMeta::new_readonly(TOKENKEG, false),
+            AccountMeta::new(self.destination, false),
             AccountMeta::new(self.snapshot, false),
         ]);
         self.send(signer, vec![71], accounts)
@@ -325,6 +329,81 @@ impl Env {
 
     fn seat_offset(field: usize) -> usize {
         SHARD_HEADER + field
+    }
+
+    fn add_seat(&mut self, slot: usize, trader: &Keypair) {
+        let base = SHARD_HEADER + slot * TRADER_SEAT_SIZE;
+        self.patch(self.bundle[19], base + V3_SEAT_OCCUPANCY_OFFSET, &[1]);
+        self.patch(
+            self.bundle[19],
+            base + V3_SEAT_TRADER_OFFSET,
+            trader.pubkey().as_ref(),
+        );
+    }
+
+    fn seat_i128(&self, slot: usize, field: usize) -> i128 {
+        let data = self.svm.get_account(&self.bundle[19]).unwrap().data;
+        i128::from_le_bytes(
+            data[SHARD_HEADER + slot * TRADER_SEAT_SIZE + field..][..16]
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    fn place_as(
+        &mut self,
+        trader: &Keypair,
+        seat: u16,
+        side: u8,
+        flags: u8,
+        quantity: u64,
+        price: i64,
+    ) -> Result<(), String> {
+        let mut data = vec![3, side, 0, flags];
+        data.extend_from_slice(&seat.to_le_bytes());
+        data.extend_from_slice(&quantity.to_le_bytes());
+        data.extend_from_slice(&price.to_le_bytes());
+        data.extend_from_slice(&u64::MAX.to_le_bytes());
+        data.extend_from_slice(&0i64.to_le_bytes());
+        data.extend_from_slice(&1u64.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        let mut accounts = self.bundle_metas();
+        accounts.push(AccountMeta::new_readonly(trader.pubkey(), true));
+        self.send(trader, data, accounts)
+    }
+
+    fn settle(&mut self, seat: u16) -> Result<(), String> {
+        let mut data = vec![73];
+        data.extend_from_slice(&seat.to_le_bytes());
+        let accounts = vec![
+            AccountMeta::new(self.core, false),
+            AccountMeta::new(self.bundle[19], false),
+        ];
+        let payer = Keypair::new_from_array([25; 32]);
+        self.svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+        self.send(&payer, data, accounts)
+    }
+
+    fn withdraw(
+        &mut self,
+        trader: &Keypair,
+        seat: u16,
+        destination: Address,
+        amount: u64,
+    ) -> Result<(), String> {
+        let mut data = vec![54];
+        data.extend_from_slice(&seat.to_le_bytes());
+        data.extend_from_slice(&amount.to_le_bytes());
+        let mut accounts = self.bundle_metas();
+        accounts.extend([
+            AccountMeta::new_readonly(trader.pubkey(), true),
+            AccountMeta::new(destination, false),
+            AccountMeta::new_readonly(self.mint, false),
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new_readonly(self.vault_authority, false),
+            AccountMeta::new_readonly(TOKENKEG, false),
+        ]);
+        self.send(trader, data, accounts)
     }
 }
 
@@ -514,15 +593,6 @@ fn close_market_needs_an_empty_undelegated_market_and_returns_all_rent() {
     let authority = env.authority.insecure_clone();
     let not_empty = Err(format!("InstructionError(0, {})", custom(0x601E)));
 
-    env.set_i128(core, V3_CORE_VAULT_LIABILITY_OFFSET, 1_000);
-    assert_eq!(env.close_market(&authority), not_empty, "liability");
-    env.set_i128(core, V3_CORE_VAULT_LIABILITY_OFFSET, 0);
-    env.set_i128(core, V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET, 1);
-    assert_eq!(env.close_market(&authority), not_empty, "fees");
-    env.set_i128(core, V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET, 0);
-    env.set_i128(core, V3_CORE_INSURANCE_BALANCE_OFFSET, 1);
-    assert_eq!(env.close_market(&authority), not_empty, "insurance");
-    env.set_i128(core, V3_CORE_INSURANCE_BALANCE_OFFSET, 0);
     env.set_i128(
         env.bundle[19],
         Env::seat_offset(V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
@@ -545,12 +615,26 @@ fn close_market_needs_an_empty_undelegated_market_and_returns_all_rent() {
         Env::seat_offset(V3_SEAT_BASE_POSITION_OFFSET),
         0,
     );
+    env.set_i128(
+        env.bundle[19],
+        Env::seat_offset(V3_SEAT_REALIZED_PNL_OFFSET),
+        1,
+    );
+    assert_eq!(env.close_market(&authority), not_empty, "unpaid profit");
+    // An unrecoverable loss is no claim on the vault.
+    env.set_i128(
+        env.bundle[19],
+        Env::seat_offset(V3_SEAT_REALIZED_PNL_OFFSET),
+        -1,
+    );
     env.patch(env.bundle[10], 44, &0u32.to_le_bytes());
     assert_eq!(env.close_market(&authority), not_empty, "ask book root");
     env.patch(env.bundle[10], 44, &u32::MAX.to_le_bytes());
-    env.set_vault_amount(1);
-    assert_eq!(env.close_market(&authority), not_empty, "vault tokens");
-    env.set_vault_amount(0);
+    // With no trader claim left, what the vault holds is fees, insurance and
+    // rounding dust (or a gift): it goes to the authority and never blocks the close.
+    env.set_i128(core, V3_CORE_VAULT_LIABILITY_OFFSET, 3);
+    env.set_i128(core, V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET, 5);
+    env.set_vault_amount(9);
     env.patch(core, V3_CORE_DELEGATION_STATUS_OFFSET, &[2]);
     assert_eq!(
         env.close_market(&authority),
@@ -587,6 +671,7 @@ fn close_market_needs_an_empty_undelegated_market_and_returns_all_rent() {
         env.lamports(authority.pubkey()),
         before + expected - keep - 5_000
     );
+    assert_eq!(env.token_amount(env.destination), 9);
     for key in env.bundle[1..].iter().chain([&env.vault, &env.snapshot]) {
         assert_eq!(env.lamports(*key), 0, "{key} still holds lamports");
     }
@@ -656,4 +741,150 @@ fn receipts_close_only_after_their_market_is_a_tombstone() {
         assert_eq!(env.lamports(trader.pubkey()), before + refund - 5_000);
         assert_eq!(env.lamports(address), 0);
     }
+}
+
+/// The whole exit of a market that traded: seat 0 sells to seat 1, funding
+/// moves, the market goes close-only and both flatten lower. Seat 0 won,
+/// seat 1 lost and paid every taker fee. Settling turns each seat's realized
+/// PnL into collateral, both withdraw everything, and the close sweeps the
+/// fees: every token and every lamport comes back.
+#[test]
+fn a_traded_market_settles_pays_everyone_out_and_closes() {
+    let mut env = setup(1);
+    let authority = env.authority.insecure_clone();
+    let maker = env.trader.insecure_clone();
+    let taker = Keypair::new_from_array([24; 32]);
+    env.svm.airdrop(&taker.pubkey(), 10_000_000_000).unwrap();
+    env.add_seat(1, &taker);
+    for slot in 0..2 {
+        env.set_i128(
+            env.bundle[19],
+            Env::seat_offset(slot * TRADER_SEAT_SIZE + V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+            1_000_000_000,
+        );
+    }
+    env.set_i128(env.core, V3_CORE_VAULT_LIABILITY_OFFSET, 2_000_000_000);
+    env.set_vault_amount(2_000_000_000);
+
+    env.place_as(&maker, 0, 1, 1, 10, 100_000)
+        .expect("maker ask rests");
+    env.place_as(&taker, 1, 0, 2, 10, 100_000)
+        .expect("taker buys");
+    env.set_i128(env.core, V3_CORE_FUNDING_ACCUMULATOR_OFFSET, 3_333_333);
+    env.set_mode(&authority, 1).unwrap();
+    env.place_as(&maker, 0, 0, 1 | 4, 10, 99_000)
+        .expect("maker closes");
+    env.place_as(&taker, 1, 1, 2 | 4, 10, 99_000)
+        .expect("taker closes");
+    // +10,000 trading, +33 funding; -10,000, -33 funding, -995 taker fees.
+    assert_eq!(
+        (
+            env.seat_i128(0, V3_SEAT_REALIZED_PNL_OFFSET),
+            env.seat_i128(1, V3_SEAT_REALIZED_PNL_OFFSET)
+        ),
+        (10_033, -11_028)
+    );
+
+    // Nothing collected yet, so the winner is paid nothing.
+    env.settle(0).expect("settle winner first");
+    assert_eq!(
+        env.seat_i128(0, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+        1_000_000_000
+    );
+    env.settle(1).expect("settle loser");
+    env.settle(0).expect("settle winner");
+    assert_eq!(
+        env.seat_i128(0, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+        1_000_010_033
+    );
+    assert_eq!(
+        env.seat_i128(1, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+        999_988_972
+    );
+    for slot in 0..2 {
+        assert_eq!(env.seat_i128(slot, V3_SEAT_REALIZED_PNL_OFFSET), 0);
+    }
+
+    env.patch(env.core, V3_CORE_DELEGATION_STATUS_OFFSET, &[3]);
+    for (slot, trader, key) in [(0u16, &maker, 41u8), (1, &taker, 42)] {
+        let destination = Address::new_from_array([key; 32]);
+        put(
+            &mut env.svm,
+            destination,
+            token_account(env.mint, trader.pubkey(), 0),
+            TOKENKEG,
+        );
+        let amount = env.seat_i128(slot as usize, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET) as u64;
+        env.withdraw(trader, slot, destination, amount)
+            .expect("withdraw everything");
+        assert_eq!(env.token_amount(destination), amount);
+    }
+    assert_eq!(env.token_amount(env.vault), 995, "only the fees are left");
+    env.close_market(&authority).expect("traded market closes");
+    assert_eq!(env.token_amount(env.destination), 995);
+    assert_eq!(env.lamports(env.vault), 0);
+}
+
+#[test]
+fn settle_is_for_flat_seats_of_a_closing_market_and_pays_only_collected_losses() {
+    let mut env = setup(3);
+    let authority = env.authority.insecure_clone();
+    let winner = Keypair::new_from_array([24; 32]);
+    env.add_seat(1, &winner);
+    let refused = Err(format!("InstructionError(0, {})", custom(0x600A)));
+    let field = |slot: usize, offset: usize| Env::seat_offset(slot * TRADER_SEAT_SIZE + offset);
+    // Seat 0 lost 300 but holds only 100; seat 1 won 300.
+    env.set_i128(
+        env.bundle[19],
+        field(0, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+        100,
+    );
+    env.set_i128(env.bundle[19], field(0, V3_SEAT_REALIZED_PNL_OFFSET), -300);
+    env.set_i128(env.bundle[19], field(1, V3_SEAT_REALIZED_PNL_OFFSET), 300);
+
+    assert_eq!(env.settle(0), refused, "open market");
+    env.set_mode(&authority, 2).unwrap();
+    env.set_i128(env.bundle[19], field(0, V3_SEAT_BASE_POSITION_OFFSET), 1);
+    assert_eq!(env.settle(0), refused, "open position");
+    env.set_i128(env.bundle[19], field(0, V3_SEAT_BASE_POSITION_OFFSET), 0);
+    env.patch(
+        env.bundle[19],
+        field(0, V3_SEAT_OPEN_ORDER_COUNT_OFFSET),
+        &1u32.to_le_bytes(),
+    );
+    assert_eq!(env.settle(0), refused, "resting order");
+    env.patch(
+        env.bundle[19],
+        field(0, V3_SEAT_OPEN_ORDER_COUNT_OFFSET),
+        &0u32.to_le_bytes(),
+    );
+    assert!(env.settle(2).is_err(), "empty seat");
+
+    env.settle(0).unwrap();
+    env.settle(1).unwrap();
+    assert_eq!(
+        (
+            env.seat_i128(0, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+            env.seat_i128(0, V3_SEAT_REALIZED_PNL_OFFSET)
+        ),
+        (0, -200)
+    );
+    assert_eq!(
+        (
+            env.seat_i128(1, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+            env.seat_i128(1, V3_SEAT_REALIZED_PNL_OFFSET)
+        ),
+        (100, 200)
+    );
+    // The unpaid 200 is still owed: the market cannot close over it.
+    env.set_vault_amount(0);
+    env.set_i128(
+        env.bundle[19],
+        field(1, V3_SEAT_AVAILABLE_COLLATERAL_OFFSET),
+        0,
+    );
+    assert_eq!(
+        env.close_market(&authority),
+        Err(format!("InstructionError(0, {})", custom(0x601E)))
+    );
 }

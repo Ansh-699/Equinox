@@ -8,8 +8,11 @@
  *   ledger                       lamports held by the market, its vault, snapshot,
  *                                lookup table, the program and the authority
  *   mode <0|1|2> [--rollup]      admin mode: open, close-only, halted (opcode 68)
+ *   settle                       settle every flat seat's realized PnL, losers first (73),
+ *                                wherever the market lives; needs close-only or halted
  *   fees|insurance <amount|all>  withdraw to the authority's token account (69, 70)
- *   close-market                 close the empty, undelegated market (71)
+ *   close-market                 close the empty, undelegated market (71); the vault's
+ *                                leftover (fees, insurance, dust) goes to the authority
  *   close-receipts <keypair>     a trader reclaims its deposit/payout receipts (72)
  *   close-lookup                 deactivate the lookup table, or close it once cooled down
  *
@@ -44,6 +47,18 @@ const r = (pubkey: PublicKey) => ({ pubkey, isSigner: false, isWritable: false }
 const ix = (data: number[] | Buffer, keys: ReturnType<typeof w>[]) =>
   new TransactionInstruction({ programId: PROGRAM, keys, data: Buffer.from(data) });
 const u64 = (value: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(value); return b; };
+const seatShards = state.v3Accounts.seatShards.map((a: string) => new PublicKey(a));
+
+/** Occupied seats, read where the market lives. Offsets: `TraderSeat` in state.rs. */
+async function seats(connection: Connection) {
+  const shards = await connection.getMultipleAccountsInfo(seatShards);
+  return shards.flatMap((info, shard) => Array.from({ length: 32 }, (_, slot) => {
+    const at = 44 + slot * 256, d = info!.data;
+    const i128 = (offset: number) => d.readBigInt64LE(at + offset + 8) * (1n << 64n) + d.readBigUInt64LE(at + offset);
+    return { index: shard * 32 + slot, shard, occupied: d[at] !== 0, trader: new PublicKey(d.subarray(at + 1, at + 33)),
+      available: i128(40), position: i128(72), realized: i128(104), orders: d.readUInt32LE(at + 168), requested: d.readBigUInt64LE(at + 192) };
+  })).filter((seat) => seat.occupied);
+}
 
 async function send(connection: Connection, instructions: TransactionInstruction[], label: string) {
   const tables: AddressLookupTableAccount[] = [];
@@ -85,6 +100,16 @@ if (command === "ledger") {
   const mode = Number(arg);
   if (![0, 1, 2].includes(mode)) throw new Error("mode is 0 (open), 1 (close-only) or 2 (halted)");
   await send(flag === "--rollup" ? ROLLUP : L1, [ix([68, mode], [w(core), { pubkey: authority.publicKey, isSigner: true, isWritable: false }])], `admin mode ${mode}`);
+} else if (command === "settle") {
+  const connection = (await L1.getAccountInfo(core))?.owner.equals(PROGRAM) ? L1 : ROLLUP;
+  // Losers first: a winner is paid only from losses already collected.
+  const open = (await seats(connection)).filter((seat) => seat.realized !== 0n).sort((a, b) => (a.realized < b.realized ? -1 : 1));
+  for (const seat of open) {
+    if (seat.position !== 0n || seat.orders !== 0) { console.log(`seat ${seat.index}: not flat, skipped`); continue; }
+    const data = Buffer.from([73, seat.index & 0xff, seat.index >> 8]);
+    await send(connection, [ix(data, [w(core), w(seatShards[seat.shard])])], `settle seat ${seat.index} (realized ${seat.realized})`);
+  }
+  if (!open.length) console.log("no seat has realized PnL to settle");
 } else if (command === "fees" || command === "insurance") {
   const data = (await L1.getAccountInfo(core))!.data;
   const balance = data.readBigInt64LE(command === "fees" ? 306 : 322); // low 64 bits of the i128 ledger
@@ -96,8 +121,19 @@ if (command === "ledger") {
     w(destination.address), r(mint), w(vault), r(vaultAuthority), r(TOKEN_PROGRAM_ID),
   ])], `${command} ${amount}`);
 } else if (command === "close-market") {
+  // The program sweeps the vault once no seat holds anything, and cannot tell a
+  // rollup withdrawal still to be claimed from fees: refuse while one is pending.
+  for (const seat of await seats(L1)) {
+    const receipt = PublicKey.findProgramAddressSync([Buffer.from("withdraw-receipt-v3"), core.toBuffer(), seat.trader.toBuffer()], PROGRAM)[0];
+    const paid = (await L1.getAccountInfo(receipt))?.data.readBigUInt64LE(76) ?? 0n;
+    if (seat.requested > paid) throw new Error(`seat ${seat.index} (${seat.trader.toBase58()}) has ${seat.requested - paid} of rollup withdrawals to claim first`);
+    if (seat.available !== 0n || seat.position !== 0n || seat.orders !== 0 || seat.realized > 0n) {
+      throw new Error(`seat ${seat.index} is not empty: available ${seat.available}, position ${seat.position}, orders ${seat.orders}, realized ${seat.realized}`);
+    }
+  }
+  const destination = await getOrCreateAssociatedTokenAccount(L1, authority, mint, authority.publicKey);
   await send(L1, [ix([71], [
-    ...bundle.map((a) => w(a)), w(authority.publicKey, true), w(vault), r(vaultAuthority), r(TOKEN_PROGRAM_ID), w(snapshot),
+    ...bundle.map((a) => w(a)), w(authority.publicKey, true), w(vault), r(vaultAuthority), r(TOKEN_PROGRAM_ID), w(destination.address), w(snapshot),
   ])], "close market");
 } else if (command === "close-receipts") {
   const trader = Keypair.fromSecretKey(new Uint8Array(JSON.parse(fs.readFileSync(arg, "utf8"))));
@@ -124,5 +160,5 @@ if (command === "ledger") {
     await send(L1, [AddressLookupTableProgram.closeLookupTable({ lookupTable, authority: authority.publicKey, recipient: authority.publicKey })], "close lookup table");
   }
 } else {
-  throw new Error("usage: ledger | mode <0|1|2> [--rollup] | fees|insurance <amount|all> | close-market | close-receipts <keypair> | close-lookup");
+  throw new Error("usage: ledger | mode <0|1|2> [--rollup] | settle | fees|insurance <amount|all> | close-market | close-receipts <keypair> | close-lookup");
 }

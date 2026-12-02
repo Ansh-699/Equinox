@@ -1,10 +1,17 @@
 //! V3 market admin and teardown: halt or close-only, protocol fee and insurance
 //! withdrawal, and closing a finished market so its rent comes back.
 //!
-//! Teardown order: close-only -> traders exit -> withdraw fees and insurance ->
-//! commit and undelegate -> `close_v3_market` -> traders `close_v3_receipt` ->
-//! close the program. The program must stay deployed until every market is
-//! closed: only the owning program can move an account's lamports.
+//! Teardown order: close-only -> traders flatten -> `settle_v3_pnl` every
+//! seat -> commit and undelegate -> traders withdraw and claim rollup payouts ->
+//! `close_v3_market` (sweeps fees, insurance and rounding dust) -> traders
+//! `close_v3_receipt` -> close the program. The program must stay deployed
+//! until every market is closed: only the owning program can move an
+//! account's lamports.
+//!
+//! Realized PnL is bookkeeping next to the collateral a seat can withdraw: a
+//! winner cannot withdraw profit and a loser cannot withdraw collateral its
+//! loss consumed. `settle_v3_pnl` moves one into the other so the market can
+//! empty out; without it no market that ever traded could close.
 //!
 //! `close_v3_market` leaves the core as an 8-byte tombstone instead of deleting
 //! it. Deposit and payout receipts are cumulative counters checked against seat
@@ -133,14 +140,74 @@ pub fn withdraw_v3_ledger(
     )
 }
 
+/// Opcode 73, wherever the core lives, permissionless: equity and the vault
+/// liability do not change. `[core (w), seat_shard (w)]`, data
+/// `[73, seat_index: u16]`. Only for a flat seat with no orders, in a
+/// close-only or halted market. A loss is collected from the seat's collateral
+/// into the core's PnL pool; a profit is paid from that pool, so a winner is
+/// paid only from losses already collected and never from another trader's
+/// collateral or the fees.
+pub fn settle_v3_pnl(
+    program_id: &Address,
+    accounts: &mut [AccountView],
+    seat_index: u16,
+) -> ProgramResult {
+    let [core, shard] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let core_key = v3::validate_event_core(program_id, core)?;
+    let (index, slot) = (
+        seat_index as usize / v3::V3_SEATS_PER_SHARD,
+        seat_index as usize % v3::V3_SEATS_PER_SHARD,
+    );
+    if index >= v3::V3_SEAT_SHARDS {
+        return Err(EquinoxError::InvalidSeat.into());
+    }
+    v3::validate_seat_shard(program_id, shard, &core_key, index as u8)?;
+    let core = unsafe { core.borrow_unchecked_mut() };
+    let shard = unsafe { shard.borrow_unchecked_mut() };
+    let mut seat = v3::read_shard_seat(shard, slot)?;
+    if seat.occupancy != 1 {
+        return Err(EquinoxError::InvalidSeat.into());
+    }
+    if v3::v3_admin_mode(core) == v3::V3_ADMIN_OPEN
+        || seat.base_position != 0
+        || seat.open_order_count != 0
+    {
+        return Err(EquinoxError::RiskViolation.into());
+    }
+    let pool = v3::core_i128(core, v3::V3_CORE_PNL_POOL_OFFSET)?;
+    // Negative: loss collected into the pool. Positive: profit paid from it.
+    let moved = if seat.realized_pnl < 0 {
+        seat.realized_pnl.max(-seat.available_collateral.max(0))
+    } else {
+        seat.realized_pnl.min(pool)
+    };
+    let overflow = || ProgramError::from(EquinoxError::ArithmeticOverflow);
+    seat.available_collateral = seat
+        .available_collateral
+        .checked_add(moved)
+        .ok_or_else(overflow)?;
+    seat.realized_pnl = seat.realized_pnl.checked_sub(moved).ok_or_else(overflow)?;
+    v3::set_core_i128(
+        core,
+        v3::V3_CORE_PNL_POOL_OFFSET,
+        pool.checked_sub(moved).ok_or_else(overflow)?,
+    )?;
+    v3::write_shard_seat(shard, slot, &seat)
+}
+
 /// Opcode 71, on L1 after undelegation. `[bundle x 27 (w), authority (signer, w),
-/// vault (w), vault_authority, token_program, oracle_snapshot (w, optional)]`,
-/// data `[71]`. Requires an empty market: no trader claims, positions or
-/// orders, zero fee and insurance ledgers, and an empty vault. Every lamport of
-/// the 26 child accounts, the vault and the snapshot goes to the authority; the
-/// core keeps only the rent of its 8-byte tombstone.
+/// vault (w), vault_authority, token_program, destination token (w),
+/// oracle_snapshot (w, optional)]`, data `[71]`. Requires an empty market: no
+/// resting orders, and no seat holding collateral, a position, reserved margin,
+/// open orders or unpaid profit. What the vault still holds then belongs to no
+/// trader (fees, insurance, rounding dust, gifts) and goes to `destination`;
+/// rollup withdrawals must be claimed first, the vault cannot tell them apart.
+/// Every lamport of the 26 child accounts, the vault and the snapshot goes to
+/// the authority; the core keeps only the rent of its 8-byte tombstone.
 pub fn close_v3_market(program_id: &Address, accounts: &mut [AccountView]) -> ProgramResult {
-    if accounts.len() != BUNDLE + 4 && accounts.len() != BUNDLE + 5 {
+    if accounts.len() != BUNDLE + 5 && accounts.len() != BUNDLE + 6 {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     reject_duplicates(accounts)?;
@@ -164,28 +231,18 @@ pub fn close_v3_market(program_id: &Address, accounts: &mut [AccountView]) -> Pr
         {
             return Err(EquinoxError::CustodyViolation.into());
         }
-        if v3::core_i128(core, v3::V3_CORE_VAULT_LIABILITY_OFFSET)? != 0
-            || v3::core_i128(core, v3::V3_CORE_PROTOCOL_FEE_BALANCE_OFFSET)? != 0
-            || v3::core_i128(core, v3::V3_CORE_INSURANCE_BALANCE_OFFSET)? != 0
-        {
-            return Err(EquinoxError::MarketNotEmpty.into());
-        }
     }
     check_market_empty(&accounts[..BUNDLE])?;
-    if accounts.len() == BUNDLE + 5
-        && (*accounts[BUNDLE + 4].address() != v3::derive_oracle_snapshot_v3(program_id, &core_key)
-            || !accounts[BUNDLE + 4].owned_by(program_id))
+    if accounts.len() == BUNDLE + 6
+        && (*accounts[BUNDLE + 5].address() != v3::derive_oracle_snapshot_v3(program_id, &core_key)
+            || !accounts[BUNDLE + 5].owned_by(program_id))
     {
         return Err(EquinoxError::InvalidInstruction.into());
     }
     if accounts[BUNDLE + 1].data_len() != 0 {
-        if TokenAccount::from_account_view(&accounts[BUNDLE + 1])
+        let left = TokenAccount::from_account_view(&accounts[BUNDLE + 1])
             .map_err(|_| EquinoxError::CustodyViolation)?
-            .amount()
-            != 0
-        {
-            return Err(EquinoxError::MarketNotEmpty.into());
-        }
+            .amount();
         let (_, bump) = vault_authority(program_id, &core_key);
         let bump = [bump];
         let seeds = [
@@ -193,6 +250,15 @@ pub fn close_v3_market(program_id: &Address, accounts: &mut [AccountView]) -> Pr
             Seed::from(core_key.as_ref()),
             Seed::from(&bump),
         ];
+        if left != 0 {
+            Transfer::<&AccountView>::new(
+                &accounts[BUNDLE + 1],
+                &accounts[BUNDLE + 4],
+                &accounts[BUNDLE + 2],
+                left,
+            )
+            .invoke_signed_with_program(&[Signer::from(&seeds)], accounts[BUNDLE + 3].address())?;
+        }
         CloseAccount::<&AccountView>::new(
             &accounts[BUNDLE + 1],
             &accounts[BUNDLE],
@@ -204,7 +270,7 @@ pub fn close_v3_market(program_id: &Address, accounts: &mut [AccountView]) -> Pr
     let (authority, rest) = rest
         .split_first_mut()
         .ok_or(ProgramError::NotEnoughAccountKeys)?;
-    for account in owned[1..].iter_mut().chain(rest.get_mut(3)) {
+    for account in owned[1..].iter_mut().chain(rest.get_mut(4)) {
         drain(account, authority, 0)?;
         account.close()?;
     }
@@ -319,7 +385,8 @@ fn vault_authority(program_id: &Address, core_key: &Address) -> (Address, u8) {
 }
 
 /// No resting order on either side and no occupied seat holding collateral,
-/// a position, reserved margin or open orders.
+/// a position, reserved margin, open orders or unpaid profit. A negative
+/// realized PnL the seat's collateral could not cover is no claim on the vault.
 fn check_market_empty(bundle: &[AccountView]) -> ProgramResult {
     for side in 0..2 {
         let page = unsafe { bundle[1 + side * v3::V3_BOOK_PAGES_PER_SIDE].borrow_unchecked() };
@@ -340,7 +407,12 @@ fn check_market_empty(bundle: &[AccountView]) -> ProgramResult {
                 && (field(v3::V3_SEAT_AVAILABLE_COLLATERAL_OFFSET, 16)
                     || field(v3::V3_SEAT_RESERVED_MARGIN_OFFSET, 16)
                     || field(v3::V3_SEAT_BASE_POSITION_OFFSET, 16)
-                    || field(v3::V3_SEAT_OPEN_ORDER_COUNT_OFFSET, 4))
+                    || field(v3::V3_SEAT_OPEN_ORDER_COUNT_OFFSET, 4)
+                    || i128::from_le_bytes(
+                        seat[v3::V3_SEAT_REALIZED_PNL_OFFSET..][..16]
+                            .try_into()
+                            .unwrap(),
+                    ) > 0)
             {
                 return Err(EquinoxError::MarketNotEmpty.into());
             }
