@@ -13,6 +13,7 @@ macro_rules! seeds {
     };
 }
 
+pub mod custody;
 pub mod error;
 pub mod exchange;
 pub mod magicblock;
@@ -67,6 +68,8 @@ pub fn process_instruction(
         SET_ROLES => exchange::set_roles(program_id, accounts, data),
         SET_PAUSE => exchange::set_pause(program_id, accounts, data),
         INIT_SINGLETONS => exchange::init_singletons(program_id, accounts),
+        OPEN_ACCOUNT => custody::open_account(program_id, accounts),
+        DEPOSIT => custody::deposit(program_id, accounts, data),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
