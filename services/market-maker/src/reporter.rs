@@ -97,6 +97,8 @@ pub struct ReporterStatus {
     pub token_price: Option<f64>,
     /// Token over mark, percent.
     pub premium_pct: Option<f64>,
+    /// What the source says the price should be; posts walk toward it under the program's move cap.
+    pub target_price: Option<f64>,
     /// Last price posted on chain.
     pub last_price: Option<f64>,
     /// When the last post was sent (an attempt).
@@ -282,7 +284,10 @@ impl Reporter {
                         (price, Some(price), None)
                     }
                     PriceSource::Index { symbol, url, max_age_s } => {
-                        let reading: IndexReading = self.http.get(format!("{url}/v1/index/{symbol}")).send().await?.error_for_status()?.json().await.context("Equinox Index")?;
+                        let reading = async { self.http.get(format!("{url}/v1/index/{symbol}")).send().await?.error_for_status()?.json::<IndexReading>().await }
+                            .await
+                            .inspect_err(|e| seen.stopped = Some(format!("index unreachable: {e}")))
+                            .context("Equinox Index")?;
                         seen.source_as_of = reading.as_of;
                         seen.index_spread = Some(reading.spread);
                         let (price, confidence) = index_target(&reading, now_s, *max_age_s).inspect_err(|e| seen.stopped = Some(format!("{e:#}")))?;
@@ -322,7 +327,7 @@ impl Reporter {
                 } else {
                     None
                 };
-                Ok::<_, anyhow::Error>((mark, token, posted, now_s.saturating_sub(previous_publish)))
+                Ok::<_, anyhow::Error>((mark, token, posted, now_s.saturating_sub(previous_publish), target))
             }
             .await;
             let mut status = self.status.lock().await;
@@ -341,8 +346,9 @@ impl Reporter {
                 reporter.stopped = seen.stopped;
             }
             match result {
-                Ok((mark, token, posted, age_s)) => {
+                Ok((mark, token, posted, age_s, target)) => {
                     retry_delay = next_check(posted.is_some(), age_s);
+                    reporter.target_price = Some(target as f64 / 1e5);
                     reporter.mark_price = Some(mark);
                     reporter.token_price = token;
                     reporter.premium_pct = token.map(|t| ((t / mark - 1.0) * 1_000.0).round() / 10.0);

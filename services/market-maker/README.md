@@ -154,3 +154,9 @@ The status `reporter` object reports `source`, `sourceAsOf` and `sourceAgeS`,
 `indexSpread`, `onchainAgeS`, and `lastLandedAt` / `lastLandedSignature`: when
 the on-chain snapshot last carried a post's publish time, which proves it
 landed (`lastPostedAt` is only the attempt).
+
+On reporter-priced markets the maker stands down (cancels its orders and
+stops quoting) while the reporter's source is stopped, or while the on-chain
+price is more than 0.5% from the reporter's target and is still being walked
+in under the program's move cap: quotes at a price the market has already left
+only get picked off. The reason is in the status as `markets.<SYMBOL>.standingDown`.

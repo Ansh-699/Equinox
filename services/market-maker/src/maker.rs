@@ -36,6 +36,21 @@ const _: () = assert!(OPEN_REFRESH_EVERY_MS < MAX_SNAPSHOT_AGE_S * 1_000);
 /// reporter posts every few seconds; orders accept up to 10 s).
 const REPORTED_MAX_AGE_S: u64 = 7;
 
+/// One post moves the price at most 0.5% plus 0.1% a second; further than this
+/// from the target, the on-chain price is still being walked in over several posts.
+const WALK_BPS: i128 = 50;
+
+/// Why a reporter-priced market should not be quoted now: its source stopped,
+/// or the on-chain price is still catching up with the target (quotes there get picked off).
+pub fn stand_down(onchain: i64, target: Option<i64>, source_stale: bool) -> Option<&'static str> {
+    if source_stale {
+        return Some("price source stale");
+    }
+    let target = i128::from(target?);
+    let onchain = i128::from(onchain);
+    ((target - onchain).abs() * 10_000 > onchain * WALK_BPS).then_some("price walking to target")
+}
+
 /// One market the service makes: its accounts and where its price comes from.
 #[derive(Clone)]
 pub struct MarketConfig {
@@ -58,6 +73,8 @@ pub struct MarketStatus {
     pub taker_seat: Option<u16>,
     pub keeper: Option<crate::keeper::KeeperStatus>,
     pub reporter: Option<crate::reporter::ReporterStatus>,
+    /// Why the maker is not quoting this market right now (its orders were cancelled).
+    pub standing_down: Option<String>,
 }
 
 /// Same JSON shape the terminal's live-transactions panel already reads.
@@ -334,6 +351,23 @@ impl Maker {
         self.refresh_oracle().await
     }
 
+    /// Cancels every resting maker order on this market (no-op when there are none).
+    async fn cancel_all(&self) -> Result<()> {
+        let pages = self.rpc.multiple_accounts(&self.bundle.book_pages).await?;
+        let resting: Vec<_> = pages.iter().flatten().flat_map(|page| resting_orders(page, self.maker.seat)).collect();
+        if resting.is_empty() {
+            return Ok(());
+        }
+        let (blockhash, socket) = tokio::join!(self.rpc.latest_blockhash(), self.socket());
+        let (blockhash, socket) = (blockhash?, socket?);
+        let authority = self.maker.key.pubkey();
+        let sent = join_all(resting.iter().map(|order| self.submit(&socket, "cancel", &self.maker, cancel_order(&self.bundle, &authority, self.maker.seat, order.key), &blockhash, None, None))).await;
+        let mut status = self.status.lock().await;
+        status.cancelled += sent.iter().flatten().count() as u64;
+        status.market(&self.market.symbol).resting = 0;
+        Ok(())
+    }
+
     async fn tick(&self) -> Result<()> {
         let ping = self.rpc.ping().await.ok();
         if let Some(ping) = ping.filter(|_| self.market.primary) {
@@ -355,6 +389,22 @@ impl Maker {
             }
         }
         if self.market.reporter_priced {
+            // Before the age check: a stopped source leaves the price stale, and the quotes must still go.
+            let reason = {
+                let mut status = self.status.lock().await;
+                let reporter = status.markets.get(&self.market.symbol).and_then(|m| m.reporter.as_ref());
+                let reason = reporter.and_then(|r| stand_down(index, r.target_price.map(|p| (p * 1e5).round() as i64), r.stopped.is_some()));
+                let was = std::mem::replace(&mut status.market(&self.market.symbol).standing_down, reason.map(str::to_string));
+                match (reason, was) {
+                    (Some(reason), None) => tracing::info!(market = %self.market.symbol, reason, "standing down"),
+                    (None, Some(_)) => tracing::info!(market = %self.market.symbol, "quoting again"),
+                    _ => {}
+                }
+                reason
+            };
+            if reason.is_some() {
+                return self.cancel_all().await;
+            }
             // The reporter keeps this price fresh; never ask the Pyth refresh route.
             if now_s.saturating_sub(published) > REPORTED_MAX_AGE_S {
                 return Ok(());
@@ -449,5 +499,24 @@ impl Maker {
         sent.truncate(RECENT_TXS);
         status.recent = sent;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stands_down_while_the_price_walks_or_the_source_is_stale() {
+        // On chain 124.23 (SPACEX's October price), target 139.70: 12% away, several capped posts to go.
+        assert_eq!(stand_down(12_423_000, Some(13_970_000), false), Some("price walking to target"));
+        assert_eq!(stand_down(13_970_000, Some(12_423_000), false), Some("price walking to target"));
+        // Within one post's step (0.5%): quote.
+        assert_eq!(stand_down(13_970_000, Some(14_030_000), false), None);
+        assert_eq!(stand_down(13_970_000, Some(13_970_000), false), None);
+        assert_eq!(stand_down(13_970_000, None, false), None);
+        // The source stopped (degraded or stale index): stand down whatever the price.
+        assert_eq!(stand_down(13_970_000, Some(13_970_000), true), Some("price source stale"));
+        assert_eq!(stand_down(0, Some(13_970_000), false), Some("price walking to target"));
     }
 }
