@@ -421,7 +421,8 @@ impl Env {
     }
 
     pub fn consume_all(&mut self) {
-        for market in self.markets.clone() {
+        let live: Vec<Address> = self.markets.iter().filter(|m| self.exists(m)).copied().collect();
+        for market in live {
             loop {
                 let m = self.get::<Market>(&market);
                 if m.events_pushed == m.events_consumed {
@@ -432,8 +433,13 @@ impl Env {
         }
     }
 
+    /// False once `CloseMarket` took the account.
+    pub fn exists(&self, address: &Address) -> bool {
+        self.svm.get_account(address).is_some_and(|a| a.lamports > 0)
+    }
+
     fn market_metas(&self) -> Vec<AccountMeta> {
-        self.markets.iter().map(|m| w(*m)).collect()
+        self.markets.iter().filter(|m| self.exists(m)).map(|m| w(*m)).collect()
     }
 
     pub fn begin_checkpoint(&mut self) -> Result<TransactionMetadata, String> {
@@ -446,7 +452,7 @@ impl Env {
     pub fn checkpoint_user(&mut self, owner: &Address) -> Result<TransactionMetadata, String> {
         let account = self.get::<UserAccount>(&user(owner));
         let mut accounts = vec![w(checkpoint()), r(exchange()), r(board()), w(user(owner)), r(receipt(owner)), r(ticket(owner))];
-        for pos in account.positions.iter().filter(|p| p.market != NO_MARKET) {
+        for pos in account.positions.iter().filter(|p| p.market != NO_MARKET && self.exists(&market(p.market))) {
             accounts.push(w(market(pos.market)));
         }
         self.send_admin(ix(vec![CHECKPOINT_USER], accounts))
@@ -639,6 +645,52 @@ impl Env {
     pub fn close_session(&mut self, owner: &Keypair, key: &Address) -> Result<TransactionMetadata, String> {
         let o = owner.pubkey();
         self.send(ix(vec![CLOSE_SESSION], vec![ws(o), w(session(&o, key))]), &[owner])
+    }
+
+    pub fn release_account(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
+        let o = owner.pubkey();
+        let accounts = vec![rs(o), r(exchange()), w(user(&o)), r(receipt(&o)), w(ticket(&o)), w(checkpoint())];
+        self.send(ix(vec![RELEASE_ACCOUNT], accounts), &[owner])
+    }
+
+    pub fn close_account(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
+        let o = owner.pubkey();
+        let accounts = vec![
+            ws(o),
+            r(exchange()),
+            w(receipt(&o)),
+            w(user(&o)),
+            w(ticket(&o)),
+            w(vault()),
+            r(vault_authority()),
+            w(self.ata(&o)),
+            r(TOKENKEG),
+        ];
+        self.send(ix(vec![CLOSE_ACCOUNT], accounts), &[owner])
+    }
+
+    pub fn close_books(&mut self, market: &Address) -> Result<TransactionMetadata, String> {
+        let a = self.admin.pubkey();
+        let mut accounts = vec![ws(a), r(exchange()), w(*market), w(board()), w(checkpoint()), w(equinox_v2::magicblock::EPHEMERAL_VAULT_ID)];
+        accounts.extend(Self::page_metas(market));
+        accounts.push(w(ring(market)));
+        self.send_admin(ix(vec![CLOSE_BOOKS], accounts))
+    }
+
+    pub fn close_market(&mut self, market: &Address) -> Result<TransactionMetadata, String> {
+        let a = self.admin.pubkey();
+        self.send_admin(ix(vec![CLOSE_MARKET], vec![ws(a), w(exchange()), w(*market)]))
+    }
+
+    pub fn set_mode(&mut self, market: &Address, mode: u8) -> Result<TransactionMetadata, String> {
+        let m = self.get::<Market>(market);
+        let mut data = vec![SET_MARKET, mode];
+        data.extend_from_slice(&m.initial_margin_bps.to_le_bytes());
+        data.extend_from_slice(&m.maintenance_margin_bps.to_le_bytes());
+        data.extend_from_slice(&m.max_leverage.to_le_bytes());
+        data.extend_from_slice(&m.max_open_interest.to_le_bytes());
+        let a = self.admin.pubkey();
+        self.send_admin(ix(data, vec![rs(a), r(exchange()), w(*market), w(board())]))
     }
 
     pub fn collateral(&self, owner: &Address) -> i64 {

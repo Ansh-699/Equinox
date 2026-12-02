@@ -36,25 +36,25 @@ pub fn mark_user_dirty(user: &mut UserAccount, ckpt: &mut Checkpoint) -> Result<
     Ok(())
 }
 
-/// Loads every listed market in index order.
+/// Loads every listed market that is not closed, in index order, and
+/// returns how many accounts that took.
 fn for_each_market(
     program_id: &Address,
     state: &Exchange,
     markets: &[AccountView],
     mut f: impl FnMut(&mut Market) -> ProgramResult,
-) -> ProgramResult {
-    let count = state.market_count as usize;
-    if markets.len() < count {
-        return Err(ProgramError::NotEnoughAccountKeys);
-    }
-    for (index, view) in markets[..count].iter().enumerate() {
-        let m = load_market_mut(view, program_id)?;
-        if m.index as usize != index {
+) -> Result<usize, ProgramError> {
+    let mut views = markets.iter();
+    let mut used = 0;
+    for index in (0..state.market_count).filter(|&i| !state.is_closed(i)) {
+        let m = load_market_mut(views.next().ok_or(ProgramError::NotEnoughAccountKeys)?, program_id)?;
+        if m.index != index {
             return Err(Error::InvalidAccount.into());
         }
         f(m)?;
+        used += 1;
     }
-    Ok(())
+    Ok(used)
 }
 
 /// 14 `BeginCheckpoint` (rollup, keeper or admin): `[keeper (s), exchange,
@@ -109,7 +109,10 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
     }
     let owner = cast::<UserAccount>(bytes(user))?.owner;
     let account = custody::load_user(program_id, &owner, user, receipt, ticket)?;
-    if account.ckpt_id == ckpt.pending_id || !account.needs_checkpoint() {
+    // A slot of a closed market may hold margin its voided orders reserved
+    // at the last checkpoint: dropping it raises the withdrawal limit.
+    let stale = account.positions.iter().any(|p| p.market != NO_MARKET && state.is_closed(p.market));
+    if account.ckpt_id == ckpt.pending_id || !(account.needs_checkpoint() || stale) {
         return Err(Error::NothingToCheckpoint.into());
     }
     if account.flags & USER_DIRTY != 0 {
@@ -119,6 +122,12 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
     }
     let mut markets = rest.iter();
     for pos in account.positions.iter_mut().filter(|p| p.market != NO_MARKET) {
+        if state.is_closed(pos.market) {
+            // Closing needed zero open interest and a clean checkpoint, so
+            // only voided reservations can be left here.
+            *pos = Position::EMPTY;
+            continue;
+        }
         let m = load_market_mut(markets.next().ok_or(ProgramError::NotEnoughAccountKeys)?, program_id)?;
         if m.index != pos.market {
             return Err(Error::InvalidAccount.into());
@@ -178,7 +187,7 @@ pub fn finish(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     if ckpt.dirty_remaining != 0 {
         return Err(Error::CheckpointIncomplete.into());
     }
-    for_each_market(program_id, state, markets, |m| {
+    let open = for_each_market(program_id, state, markets, |m| {
         if m.ckpt_remaining != 0 {
             return Err(Error::CheckpointIncomplete.into());
         }
@@ -190,13 +199,12 @@ pub fn finish(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     ckpt.finished_at = now()?;
 
     if state.rollup() {
-        let count = state.market_count as usize;
-        let commit = Commit::parse(&markets[count..], checkpoint, &state.validator)?;
+        let commit = Commit::parse(&markets[open..], checkpoint, &state.validator)?;
         let bump = [ckpt.bump];
         let seeds = crate::seeds!(CHECKPOINT_SEED, &bump);
         let signer = Signer::from(&seeds);
         commit.commit(board, &signer)?;
-        for market in &markets[..count] {
+        for market in &markets[..open] {
             commit.commit(market, &signer)?;
         }
         commit.commit_payer(&signer)?;

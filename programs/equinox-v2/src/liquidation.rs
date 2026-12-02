@@ -77,7 +77,7 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
     if m.checkpoint_lock != 0 || ckpt.in_progress != 0 {
         return Err(Error::CheckpointInProgress.into());
     }
-    if m.mode == MODE_HALTED {
+    if m.mode >= MODE_HALTED {
         return Err(Error::MarketHalted.into());
     }
     if m.events_pushed != m.events_consumed {

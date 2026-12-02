@@ -5,7 +5,7 @@
 //! 3.1.0 and `magicblock-magic-program-api` 0.10.1 in `tests/encodings.rs`.
 
 use pinocchio::{
-    cpi::{invoke_signed, invoke_signed_with_bounds, Signer},
+    cpi::{invoke_signed, invoke_signed_with_bounds, Seed, Signer},
     error::ProgramError,
     instruction::{InstructionAccount, InstructionView},
     AccountView, Address, ProgramResult,
@@ -43,6 +43,13 @@ pub const COMMIT_FREQUENCY_MS: u32 = u32::MAX;
 /// `MagicBlockInstruction` bincode variant tags (u32 LE).
 const SCHEDULE_INTENT_BUNDLE: u32 = 11;
 const CREATE_EPHEMERAL_ACCOUNT: u32 = 12;
+const CLOSE_EPHEMERAL_ACCOUNT: u32 = 14;
+
+/// Discriminator the delegation program uses to call back into the owner
+/// program when it undelegates an account (`dlp_api` 3.1.0
+/// `EXTERNAL_UNDELEGATE_DISCRIMINATOR`).
+pub const EXTERNAL_UNDELEGATE_DISCRIMINATOR: [u8; 8] = [196, 28, 41, 206, 48, 37, 51, 167];
+pub const UNDELEGATE_BUFFER_TAG: &[u8] = b"undelegate-buffer";
 
 /// The escrow index used for post-commit actions (the SDK default).
 pub const ACTION_ESCROW_INDEX: u8 = 255;
@@ -234,6 +241,27 @@ impl<'a> Commit<'a> {
         )
     }
 
+    /// Schedules a commit of `first` (and `second`) that hands them back to
+    /// this program on L1 through `external_undelegate`.
+    pub fn commit_and_undelegate(&self, first: &AccountView, second: Option<&AccountView>, payer_signer: &Signer) -> ProgramResult {
+        let count = 1 + second.is_some() as u8;
+        let (data, len) = encode_commit_and_undelegate(count)?;
+        let last = second.unwrap_or(first);
+        let metas = [
+            InstructionAccount::writable_signer(self.payer.address()),
+            InstructionAccount::writable(self.magic_context.address()),
+            InstructionAccount::writable(self.fee_vault.address()),
+            InstructionAccount::writable(first.address()),
+            InstructionAccount::writable(last.address()),
+        ];
+        let n = 3 + count as usize;
+        invoke_signed_with_bounds::<5, _>(
+            &InstructionView { program_id: &MAGIC_PROGRAM_ID, accounts: &metas[..n], data: &data[..len] },
+            &[self.payer, self.magic_context, self.fee_vault, first, last][..n],
+            core::slice::from_ref(payer_signer),
+        )
+    }
+
     /// Schedules a commit of `member` with one post-commit action calling
     /// `destination` with `action_data` over `action_accounts`. The payer
     /// (index 0) is the action's escrow authority.
@@ -275,6 +303,31 @@ pub fn encode_commit(index: u8) -> [u8; COMMIT_DATA_LEN] {
     // commit_and_undelegate, commit_finalize, commit_finalize_and_undelegate:
     // None; standalone_actions: empty Vec.
     out
+}
+
+pub const UNDELEGATE_DATA_MAX: usize = 4 + 1 + 1 + 4 + 8 + 2 + 4 + 1 + 1 + 8;
+
+/// `ScheduleIntentBundle { commit_and_undelegate: Some(CommitAndUndelegateArgs
+/// { commit_type: Standalone([3, 4, ..]), undelegate_type: Standalone }) }`
+/// for `count` (1 or 2) accounts from index 3.
+pub fn encode_commit_and_undelegate(count: u8) -> Result<([u8; UNDELEGATE_DATA_MAX], usize), ProgramError> {
+    if !(1..=2).contains(&count) {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    let mut out = [0u8; UNDELEGATE_DATA_MAX];
+    let mut w = Writer { out: &mut out, at: 0 };
+    w.put(&SCHEDULE_INTENT_BUNDLE.to_le_bytes());
+    w.put(&[0, 1]); // commit: None, commit_and_undelegate: Some
+    w.put(&0u32.to_le_bytes()); // CommitTypeArgs::Standalone
+    w.put(&u64::from(count).to_le_bytes());
+    for i in 0..count {
+        w.put(&[3 + i]);
+    }
+    w.put(&0u32.to_le_bytes()); // UndelegateTypeArgs::Standalone
+    w.put(&[0, 0]); // commit_finalize, commit_finalize_and_undelegate: None
+    w.put(&0u64.to_le_bytes()); // standalone_actions: empty
+    let len = w.at;
+    Ok((out, len))
 }
 
 pub const MAX_ACTION_ACCOUNTS: usize = 12;
@@ -362,4 +415,93 @@ pub fn create_ephemeral(
         &[sponsor, account, vault],
         signers,
     )
+}
+
+pub fn encode_close_ephemeral() -> [u8; 4] {
+    CLOSE_EPHEMERAL_ACCOUNT.to_le_bytes()
+}
+
+/// Closes an ephemeral account of this program; the magic program refunds
+/// its rent from the vault to `sponsor`, which must sign.
+pub fn close_ephemeral(sponsor: &AccountView, account: &AccountView, vault: &AccountView, sponsor_signer: &Signer) -> ProgramResult {
+    if *vault.address() != EPHEMERAL_VAULT_ID {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    let data = encode_close_ephemeral();
+    let metas = [
+        InstructionAccount::writable_signer(sponsor.address()),
+        InstructionAccount::writable(account.address()),
+        InstructionAccount::writable(vault.address()),
+    ];
+    invoke_signed(
+        &InstructionView { program_id: &MAGIC_PROGRAM_ID, accounts: &metas, data: &data },
+        &[sponsor, account, vault],
+        core::slice::from_ref(sponsor_signer),
+    )
+}
+
+/// The delegation program's undelegate callback: `[account (w), buffer (s),
+/// payer (s,w), system_program]`, data `EXTERNAL_UNDELEGATE_DISCRIMINATOR ||
+/// borsh(Vec<Vec<u8>>)` with the account's seeds.
+///
+/// Recreates the account as this program's, with the committed bytes from
+/// the buffer. Only the delegation program can sign for its
+/// `["undelegate-buffer", account]` PDA, so only it can make this call, and
+/// the seeds must derive the account under this program.
+pub fn external_undelegate(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+    let [account, buffer, payer, system, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let (expected_buffer, _) =
+        Address::find_program_address(&[UNDELEGATE_BUFFER_TAG, account.address().as_ref()], &DELEGATION_PROGRAM_ID);
+    if !buffer.is_signer()
+        || *buffer.address() != expected_buffer
+        || !payer.is_signer()
+        || *system.address() != pinocchio_system::ID
+        || account.owned_by(program_id)
+    {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    let mut seeds: [&[u8]; 4] = [&[]; 4];
+    let count = parse_seeds(data.get(8..).ok_or(Error::InvalidInstruction)?, &mut seeds)?;
+    let seeds = &seeds[..count];
+    let (address, bump) = Address::find_program_address(seeds, program_id);
+    if address != *account.address() {
+        return Err(Error::MagicBlockInvalidAccount.into());
+    }
+    let bump = [bump];
+    let empty: &[u8] = &[];
+    let mut signer_seeds = [empty; 5];
+    for (slot, seed) in signer_seeds.iter_mut().zip(seeds.iter().copied().chain(core::iter::once(&bump[..]))) {
+        *slot = seed;
+    }
+    let signer_seeds = signer_seeds.map(Seed::from);
+    crate::state::create_pda(payer, account, buffer.data_len(), program_id, &[Signer::from(&signer_seeds[..=count])])?;
+    crate::state::bytes_mut(account).copy_from_slice(crate::state::bytes(buffer));
+    Ok(())
+}
+
+/// Borsh `Vec<Vec<u8>>` of at most 4 seeds of at most 32 bytes.
+pub fn parse_seeds<'a>(payload: &'a [u8], out: &mut [&'a [u8]; 4]) -> Result<usize, ProgramError> {
+    let bad = || ProgramError::from(Error::MagicBlockInvalidAccount);
+    let read_u32 = |at: usize| -> Result<usize, ProgramError> {
+        Ok(u32::from_le_bytes(payload.get(at..at + 4).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize)
+    };
+    let count = read_u32(0)?;
+    if count == 0 || count > out.len() {
+        return Err(bad());
+    }
+    let mut at = 4;
+    for slot in out.iter_mut().take(count) {
+        let len = read_u32(at)?;
+        if len > 32 {
+            return Err(bad());
+        }
+        *slot = payload.get(at + 4..at + 4 + len).ok_or_else(bad)?;
+        at += 4 + len;
+    }
+    if at != payload.len() {
+        return Err(bad());
+    }
+    Ok(count)
 }

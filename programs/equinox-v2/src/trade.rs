@@ -185,7 +185,7 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
         return Err(Error::Paused.into());
     }
     let m = market::load_market_mut(market_view, program_id)?;
-    if m.mode == MODE_HALTED {
+    if m.mode >= MODE_HALTED {
         return Err(Error::MarketHalted.into());
     }
     if m.checkpoint_lock != 0 {

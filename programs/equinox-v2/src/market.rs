@@ -139,6 +139,9 @@ pub fn set_market(program_id: &Address, accounts: &[AccountView], data: &mut Rea
     }
     let m = load_market_mut(market, program_id)?;
     let board = load_mut::<PriceBoard, 1>(board, &[PRICE_BOARD_SEED], program_id)?;
+    if m.mode == MODE_CLOSING {
+        return Err(Error::MarketHalted.into());
+    }
     m.mode = mode;
     params.apply(m);
     sync_slot(m, &mut board.slots[m.index as usize]);
@@ -162,6 +165,9 @@ pub fn create_book(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let page = data.u8()?;
     load_exchange(exchange, program_id)?;
     let m = load_market_mut(market, program_id)?;
+    if m.mode == MODE_CLOSING {
+        return Err(Error::MarketHalted.into());
+    }
     let market_key = *market.address();
     let (address, bump) = match kind {
         KIND_PAGE if side <= book::ASK && (page as usize) < BOOK_PAGES_PER_SIDE => {

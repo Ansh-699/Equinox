@@ -40,6 +40,8 @@ pub enum Error {
     LpLimit = 0x7021,
     NotLiquidatable = 0x7022,
     NoLiquidity = 0x7023,
+    AccountNotEmpty = 0x7024,
+    MarketNotClosable = 0x7025,
 }
 
 impl From<Error> for ProgramError {

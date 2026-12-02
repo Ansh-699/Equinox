@@ -15,6 +15,7 @@ macro_rules! seeds {
 
 pub mod book;
 pub mod checkpoint;
+pub mod close;
 pub mod custody;
 pub mod error;
 pub mod exchange;
@@ -65,6 +66,10 @@ pub mod opcode {
     pub const LP_REDEEM: u8 = 25;
     pub const OPEN_SESSION: u8 = 26;
     pub const CLOSE_SESSION: u8 = 27;
+    pub const RELEASE_ACCOUNT: u8 = 28;
+    pub const CLOSE_ACCOUNT: u8 = 29;
+    pub const CLOSE_BOOKS: u8 = 30;
+    pub const CLOSE_MARKET: u8 = 31;
 }
 
 pub fn process_instruction(
@@ -76,6 +81,9 @@ pub fn process_instruction(
         return Err(ProgramError::IncorrectProgramId);
     }
     let accounts: &[AccountView] = accounts;
+    if data.starts_with(&magicblock::EXTERNAL_UNDELEGATE_DISCRIMINATOR) {
+        return magicblock::external_undelegate(program_id, accounts, data);
+    }
     let (&tag, rest) = data.split_first().ok_or(Error::InvalidInstruction)?;
     let mut data = Reader(rest);
     let data = &mut data;
@@ -109,6 +117,10 @@ pub fn process_instruction(
         LP_REDEEM => lp::lp_redeem(program_id, accounts),
         OPEN_SESSION => session::open_session(program_id, accounts, data),
         CLOSE_SESSION => session::close_session(program_id, accounts),
+        RELEASE_ACCOUNT => close::release_account(program_id, accounts),
+        CLOSE_ACCOUNT => close::close_account(program_id, accounts),
+        CLOSE_BOOKS => close::close_books(program_id, accounts),
+        CLOSE_MARKET => close::close_market(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }

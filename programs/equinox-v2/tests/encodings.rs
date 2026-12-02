@@ -104,3 +104,61 @@ fn create_ephemeral_matches_bincode() {
     let expected = bincode::serialize(&MagicBlockInstruction::CreateEphemeralAccount { data_len: 10_184 }).unwrap();
     assert_eq!(encode_create_ephemeral(10_184).as_slice(), expected.as_slice());
 }
+
+#[test]
+fn commit_and_undelegate_matches_bincode_intent_bundle() {
+    use magic::args::{CommitAndUndelegateArgs, UndelegateTypeArgs};
+    for (count, indices) in [(1u8, vec![3u8]), (2, vec![3, 4])] {
+        let expected = bincode::serialize(&MagicBlockInstruction::ScheduleIntentBundle(MagicIntentBundleArgs {
+            commit_and_undelegate: Some(CommitAndUndelegateArgs {
+                commit_type: CommitTypeArgs::Standalone(indices),
+                undelegate_type: UndelegateTypeArgs::Standalone,
+            }),
+            ..Default::default()
+        }))
+        .unwrap();
+        let (data, len) = encode_commit_and_undelegate(count).unwrap();
+        assert_eq!(&data[..len], expected.as_slice());
+    }
+    assert!(encode_commit_and_undelegate(0).is_err() && encode_commit_and_undelegate(3).is_err());
+}
+
+#[test]
+fn close_ephemeral_matches_bincode() {
+    let expected = bincode::serialize(&MagicBlockInstruction::CloseEphemeralAccount).unwrap();
+    assert_eq!(encode_close_ephemeral().as_slice(), expected.as_slice());
+}
+
+#[test]
+fn undelegate_callback_constants_match_the_delegation_program() {
+    assert_eq!(EXTERNAL_UNDELEGATE_DISCRIMINATOR, dlp::consts::EXTERNAL_UNDELEGATE_DISCRIMINATOR);
+    assert_eq!(UNDELEGATE_BUFFER_TAG, dlp::pda::UNDELEGATE_BUFFER_TAG);
+}
+
+#[test]
+fn seeds_parse_from_borsh_and_reject_anything_else() {
+    let borsh = |seeds: Vec<Vec<u8>>| {
+        use dlp::compat::borsh::BorshSerialize;
+        let mut out = vec![];
+        seeds.serialize(&mut out).unwrap();
+        out
+    };
+    let owner = [7u8; 32];
+    let payload = borsh(vec![USER_SEED.to_vec(), owner.to_vec()]);
+    let mut out: [&[u8]; 4] = [&[]; 4];
+    assert_eq!(parse_seeds(&payload, &mut out).unwrap(), 2);
+    assert_eq!((out[0], out[1]), (USER_SEED, &owner[..]));
+    // Trailing bytes, no seeds, too many, too long, or truncated.
+    let mut trailing = payload.clone();
+    trailing.push(0);
+    for bad in [
+        trailing,
+        borsh(vec![]),
+        borsh(vec![vec![1u8]; 5]),
+        borsh(vec![vec![1u8; 33]]),
+        payload[..payload.len() - 1].to_vec(),
+    ] {
+        let mut scratch: [&[u8]; 4] = [&[]; 4];
+        assert!(parse_seeds(&bad, &mut scratch).is_err());
+    }
+}

@@ -66,6 +66,9 @@ pub const PAUSE_WITHDRAWALS: u8 = 1 << 2;
 pub const MODE_ACTIVE: u8 = 0;
 pub const MODE_REDUCE_ONLY: u8 = 1;
 pub const MODE_HALTED: u8 = 2;
+/// Set by `CloseBooks`: the books are gone and the market waits for
+/// `CloseMarket`. Treated as halted everywhere.
+pub const MODE_CLOSING: u8 = 3;
 
 /// Book pages and the fill ring are ordinary program-owned accounts (LiteSVM
 /// and the rollup-less fallback) or MagicBlock ephemeral accounts.
@@ -107,11 +110,13 @@ pub struct Exchange {
     /// to. All zero = no rollup: accounts stay program-owned and checkpoints
     /// and withdrawals complete without commits.
     pub validator: [u8; 32],
-    /// Part 2: insurance fund balance.
+    /// Unused: the insurance fund is a program-owned user account.
     pub insurance_balance: i64,
-    /// Part 2: USDC charged per withdrawal to cover the L1 action fee.
+    /// Reserved: USDC to charge per withdrawal to cover the L1 action fee.
     pub withdraw_fee: u64,
-    pub _reserved: [u8; 128],
+    /// Bit `i` set: market `i` was closed and its account is gone.
+    pub closed_markets: u64,
+    pub _reserved: [u8; 120],
 }
 
 #[repr(C)]
@@ -574,6 +579,10 @@ impl Exchange {
     pub fn is_reporter(&self, key: &Address) -> bool {
         let key = key.to_bytes();
         key != [0; 32] && self.reporters.contains(&key)
+    }
+
+    pub fn is_closed(&self, market: u16) -> bool {
+        market < 64 && self.closed_markets & (1 << market) != 0
     }
 
     pub fn is_keeper(&self, key: &Address) -> bool {
