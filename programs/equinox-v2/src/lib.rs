@@ -14,6 +14,7 @@ macro_rules! seeds {
 }
 
 pub mod error;
+pub mod magicblock;
 pub mod state;
 
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
