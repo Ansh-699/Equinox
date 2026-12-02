@@ -10,6 +10,8 @@ pub const BPS: i128 = 10_000;
 /// A price older than this (seconds) is stale: its market is reduce-only
 /// and withdrawals that depend on it wait. Same bound as v1.
 pub const MAX_PRICE_AGE: i64 = 10;
+/// Funding indexes are quote atoms per lot times this.
+pub const FUNDING_SCALE: i128 = 1_000_000;
 
 fn checked(value: Option<i128>) -> Result<i128, Error> {
     value.ok_or(Error::ArithmeticOverflow)
@@ -76,6 +78,25 @@ pub fn apply_fill(pos: &mut Position, collateral: &mut i64, quantity: i64, price
     Ok(())
 }
 
+/// Funding a position owes for the index moving from `from` to `to`:
+/// positive is paid (longs when the index rises), negative received.
+/// Rounded up, so payers pay at least and receivers get at most the exact
+/// amount and the vault keeps the dust.
+pub fn funding_owed(base: i64, from: i64, to: i64) -> Result<i128, Error> {
+    let raw = checked(i128::from(base).checked_mul(i128::from(to) - i128::from(from)))?;
+    Ok(-(-raw).div_euclid(FUNDING_SCALE))
+}
+
+/// Moves the funding a position owes into `collateral` and re-anchors it at
+/// `index`. Runs before every fill, so a position that opens from zero
+/// starts at the current index.
+pub fn settle_funding(pos: &mut Position, collateral: &mut i64, index: i64) -> Result<(), Error> {
+    let owed = funding_owed(pos.base, pos.funding_index, index)?;
+    *collateral = to_i64(checked(i128::from(*collateral).checked_sub(owed))?)?;
+    pos.funding_index = index;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Health {
     pub equity: i128,
@@ -108,7 +129,8 @@ pub fn health(user: &UserAccount, board: &PriceBoard, now: i64) -> Result<Health
                 return Err(Error::InvalidPrice);
             }
             let value = checked(i128::from(pos.base).checked_mul(i128::from(slot.price)))?;
-            h.equity = checked(h.equity.checked_add(value - i128::from(pos.entry)))?;
+            let owed = funding_owed(pos.base, pos.funding_index, slot.funding_index)?;
+            h.equity = checked(h.equity.checked_add(value - i128::from(pos.entry) - owed))?;
             let size = notional(pos.base, slot.price)?;
             h.initial = checked(h.initial.checked_add(checked(size.checked_mul(initial_margin_bps(slot)))? / BPS))?;
             h.maintenance = checked(h.maintenance.checked_add(fee(size, slot.maintenance_margin_bps)?))?;
@@ -151,6 +173,22 @@ mod tests {
     }
 
     #[test]
+    fn funding_rounds_against_the_position() {
+        // Index up by 1.5 atoms per lot: a 3-lot long owes 4.5, rounded up.
+        let scale = FUNDING_SCALE as i64;
+        assert_eq!(funding_owed(3, 0, 3 * scale / 2).unwrap(), 5);
+        // The 3-lot short receives 4.5, rounded down to 4.
+        assert_eq!(funding_owed(-3, 0, 3 * scale / 2).unwrap(), -4);
+        // Index down: longs receive, shorts pay.
+        assert_eq!(funding_owed(2, 10 * scale, 9 * scale).unwrap(), -2);
+        assert_eq!(funding_owed(-2, 10 * scale, 9 * scale).unwrap(), 2);
+        let (mut p, mut c) = (pos(), 100);
+        p.base = 3;
+        settle_funding(&mut p, &mut c, 3 * scale / 2).unwrap();
+        assert_eq!((c, p.funding_index), (95, 3 * scale / 2));
+    }
+
+    #[test]
     fn spread_lowers_leverage_linearly() {
         let mut slot = PriceSlot {
             price: 10_000,
@@ -164,6 +202,7 @@ mod tests {
             _pad: 0,
             book_epoch: 0,
             _reserved: 0,
+            funding_index: 0,
         };
         // 20x allowed but the market's own 10% initial margin binds.
         assert_eq!(initial_margin_bps(&slot), 1_000);

@@ -487,6 +487,22 @@ impl Env {
         self.send_admin(instruction)
     }
 
+    pub fn page_metas(market: &Address) -> Vec<AccountMeta> {
+        let mut accounts = vec![];
+        for side in [BID, ASK] {
+            for p in 0..BOOK_PAGES_PER_SIDE as u8 {
+                accounts.push(w(page(market, side, p)));
+            }
+        }
+        accounts
+    }
+
+    pub fn update_funding(&mut self, market: &Address) -> Result<TransactionMetadata, String> {
+        let mut accounts = vec![r(exchange()), w(*market), w(board())];
+        accounts.extend(Self::page_metas(market));
+        self.send_admin(ix(vec![UPDATE_FUNDING], accounts))
+    }
+
     pub fn collateral(&self, owner: &Address) -> i64 {
         self.get::<UserAccount>(&user(owner)).collateral
     }

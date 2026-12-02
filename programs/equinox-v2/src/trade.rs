@@ -54,6 +54,7 @@ pub fn void_old_epoch(pos: &mut Position, market: &mut Market) -> Result<(), Err
 fn settle(pos: &mut Position, collateral: &mut i64, market: &mut Market, quantity: i64, price: i64, fee_bps: u16) -> Result<(), Error> {
     mark_dirty(pos, market)?;
     let before = pos.base;
+    risk::settle_funding(pos, collateral, market.funding_index)?;
     risk::apply_fill(pos, collateral, quantity, price)?;
     let fee = risk::to_i64(risk::fee(risk::notional(quantity, price)?, fee_bps)?)?;
     *collateral = collateral.checked_sub(fee).ok_or(Error::ArithmeticOverflow)?;

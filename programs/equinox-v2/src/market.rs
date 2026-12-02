@@ -60,6 +60,7 @@ pub fn sync_slot(market: &Market, slot: &mut PriceSlot) {
     slot.max_leverage = market.max_leverage;
     slot.mode = market.mode;
     slot.book_epoch = market.book_epoch;
+    slot.funding_index = market.funding_index;
 }
 
 pub fn load_market_mut<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a mut Market, ProgramError> {

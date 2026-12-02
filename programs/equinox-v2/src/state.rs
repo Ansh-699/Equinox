@@ -236,6 +236,8 @@ pub struct PriceSlot {
     pub _pad: u8,
     pub book_epoch: u32,
     pub _reserved: u32,
+    /// The market's cumulative funding per lot, copied with the risk limits.
+    pub funding_index: i64,
 }
 
 #[repr(C)]
@@ -281,8 +283,13 @@ pub struct Market {
     pub events_consumed: u64,
     pub fees_accrued: i64,
     pub last_trade_price: i64,
-    /// Part 2: funding (index, last update, rate parameters).
-    pub _funding_reserved: [u8; 64],
+    /// Cumulative funding per lot in quote atoms times `FUNDING_SCALE`;
+    /// longs pay its increase, shorts receive it.
+    pub funding_index: i64,
+    pub funding_updated_at: i64,
+    /// Premium used by the last funding update, after the clamp.
+    pub funding_premium_bps: i64,
+    pub _funding_reserved: [u8; 40],
     pub _reserved: [u8; 72],
 }
 
@@ -386,8 +393,8 @@ const _: () = {
     assert!(size_of::<UserAccount>() == 640);
     assert!(size_of::<WithdrawTicket>() == 80);
     assert!(size_of::<Checkpoint>() == 80);
-    assert!(size_of::<PriceSlot>() == 48);
-    assert!(size_of::<PriceBoard>() == 16 + 48 * MAX_MARKETS);
+    assert!(size_of::<PriceSlot>() == 56);
+    assert!(size_of::<PriceBoard>() == 16 + 56 * MAX_MARKETS);
     assert!(size_of::<Market>() == 256);
     assert!(size_of::<BookPageHeader>() == 64);
     assert!(size_of::<FillEvent>() == 88);

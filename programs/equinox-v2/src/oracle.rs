@@ -80,6 +80,7 @@ mod tests {
             _pad: 0,
             book_epoch: 0,
             _reserved: 0,
+            funding_index: 0,
         }
     }
 

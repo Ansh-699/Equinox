@@ -18,6 +18,7 @@ pub mod checkpoint;
 pub mod custody;
 pub mod error;
 pub mod exchange;
+pub mod funding;
 pub mod magicblock;
 pub mod market;
 pub mod oracle;
@@ -31,8 +32,7 @@ use crate::error::Error;
 
 include!(concat!(env!("OUT_DIR"), "/program_id.rs"));
 
-/// Opcodes. 19..=31 are reserved for part 2 (liquidation, funding,
-/// insurance and bad debt, LP vault, trading sessions, close paths).
+/// Opcodes.
 pub mod opcode {
     pub const INIT_EXCHANGE: u8 = 0;
     pub const SET_ROLES: u8 = 1;
@@ -53,6 +53,7 @@ pub mod opcode {
     pub const FINISH_CHECKPOINT: u8 = 16;
     pub const REQUEST_WITHDRAWAL: u8 = 17;
     pub const PAY_WITHDRAWAL: u8 = 18;
+    pub const UPDATE_FUNDING: u8 = 19;
 }
 
 pub fn process_instruction(
@@ -88,6 +89,7 @@ pub fn process_instruction(
         FINISH_CHECKPOINT => checkpoint::finish(program_id, accounts),
         REQUEST_WITHDRAWAL => custody::request_withdrawal(program_id, accounts, data),
         PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
+        UPDATE_FUNDING => funding::update_funding(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
