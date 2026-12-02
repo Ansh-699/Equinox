@@ -16,6 +16,8 @@
 //! - `SOLANA_RPC_URL`: Solana RPC for the reporter's L1 posts (default devnet)
 //! - `SOLANA_SEND_URL`: where the reporter sends its posts (default the public devnet RPC)
 //! - `MM_DATA_DIR`: where reporter-priced markets' candles persist (default /var/lib/stockstream)
+//! - `MM_KEEPER_STATE_DIR`: where each keeper keeps its last landed commit time,
+//!   so a restart waits out the interval instead of committing again (default `MM_DATA_DIR`)
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,7 +95,9 @@ async fn main() -> Result<()> {
     let seconds = |name: &str, default: u64| Duration::from_secs(env(name).and_then(|v| v.parse().ok()).unwrap_or(default));
     let mut jobs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> = Vec::new();
     let prestocks = Arc::new(equinox_market_maker::reporter::PreStocksFeed::default());
-    let history = Arc::new(PriceHistory::open(Some(std::path::PathBuf::from(env("MM_DATA_DIR").unwrap_or_else(|| "/var/lib/stockstream".into())).join("candles"))));
+    let data_dir = std::path::PathBuf::from(env("MM_DATA_DIR").unwrap_or_else(|| "/var/lib/stockstream".into()));
+    let history = Arc::new(PriceHistory::open(Some(data_dir.join("candles"))));
+    let keeper_state = env("MM_KEEPER_STATE_DIR").map_or(data_dir, std::path::PathBuf::from);
     for (market, token) in markets {
         // The maker starts in the background and retries until it can: a
         // restart that lands in a network blip (a DNS failure while the VM agent
@@ -139,7 +143,7 @@ async fn main() -> Result<()> {
             }));
         }
         if env("MM_KEEPER_KEYPAIR").is_some() {
-            let keeper = Arc::new(Keeper::new(&rpc_url, &market, keypair("MM_KEEPER_KEYPAIR")?, state.clone(), paused, seconds("MM_COMMIT_EVERY_S", 21_600), seconds("MM_FUNDING_EVERY_S", 3_600))?);
+            let keeper = Arc::new(Keeper::new(&rpc_url, &market, keypair("MM_KEEPER_KEYPAIR")?, state.clone(), paused, seconds("MM_COMMIT_EVERY_S", 21_600), seconds("MM_FUNDING_EVERY_S", 3_600), Some(keeper_state.join(format!("keeper-{}.last-commit", market.symbol))))?);
             tracing::info!(market = %market.symbol, keeper = %b58(&keeper.pubkey()), "keeper enabled");
             jobs.push(Box::pin(keeper.run()));
             // Keep the core able to pay commit fees: below 0.05 SOL in the rollup, send 0.3 SOL.

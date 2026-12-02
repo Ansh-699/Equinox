@@ -97,6 +97,7 @@ browser through the Worker would spend Worker requests.
 | `MM_MAKER_KEYPAIR`, `MM_TAKER_KEYPAIR` | required | paths to solana-keygen JSON files; each key must already own a seat in the market |
 | `MM_KEEPER_KEYPAIR` | unset | the core's keeper key; turns on commits, funding and liquidation (see Keeper) |
 | `MM_COMMIT_EVERY_S`, `MM_FUNDING_EVERY_S` | `21600`, `3600` | each commit cycle costs the core 0.027 SOL in the rollup (27 x 0.001) |
+| `MM_KEEPER_STATE_DIR` | `MM_DATA_DIR` (`/var/lib/stockstream`) | `keeper-<SYMBOL>.last-commit` holds the last landed commit, so a restart waits out the interval (status: `lastCommitLandedAt`) |
 | `MM_CORE_MIN_SOL`, `MM_CORE_TOPUP_SOL` | `0.05`, `0.3` | top up a core's rollup balance (commit fees) from the keeper key |
 | `MAGICBLOCK_RPC_URL` | deployment `magicBlock.rpc` | rollup RPC and websocket |
 | `MARKET_API_URL` | the Equinox Worker | permissionless Pyth snapshot refresh when the rollup price is older than 6 s |

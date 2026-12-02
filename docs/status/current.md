@@ -69,6 +69,10 @@ Slowing it does not slow withdrawals, which commit their own seat shard, and
 does not touch prices, which the reporter and the Pyth refresh post directly.
 The periodic commit is a recovery checkpoint for the rest of the rollup state.
 
+The keeper also remembers when its last cycle landed (`MM_KEEPER_STATE_DIR`,
+reported as `lastCommitLandedAt`), so a restart no longer commits again 20 s
+later, which cost 0.027 SOL per market per restart.
+
 This note used to blame a 30 s MagicBlock auto-commit and say not to change
 `MM_COMMIT_EVERY_S`. The 2 Dec measurement shows that was wrong. For the
 record, on 28 Nov at 14:16 UTC the keeper held 5.80 SOL and each core

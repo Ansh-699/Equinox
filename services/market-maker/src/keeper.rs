@@ -41,6 +41,36 @@ const COMPUTE_UNITS: u32 = 600_000;
 /// Not a multiple of the ~30 s Pyth refresh, so retries do not keep landing in the same stale phase.
 const FUNDING_RETRY: Duration = Duration::from_secs(10);
 
+/// First commit after a start: the first cycle after a fresh deploy, and never sooner.
+const RESTART_GRACE: Duration = Duration::from_secs(20);
+/// A failed commit cycle is retried this soon, not a whole (6 h) interval later.
+const COMMIT_RETRY: Duration = Duration::from_secs(600);
+
+/// Wait before the first commit after a start: whatever is left of the
+/// interval since the last landed commit, within [`RESTART_GRACE`, `every`].
+pub fn first_commit_delay(now_ms: u64, last_landed_ms: Option<u64>, every: Duration) -> Duration {
+    let Some(last) = last_landed_ms else { return RESTART_GRACE };
+    let due = Duration::from_millis(last.saturating_add(every.as_millis() as u64).saturating_sub(now_ms));
+    due.clamp(RESTART_GRACE, every.max(RESTART_GRACE))
+}
+
+/// When to commit again: the normal cadence after a cycle landed, soon after a failure.
+pub fn commit_delay(succeeded: bool, every: Duration) -> Duration {
+    if succeeded { every } else { COMMIT_RETRY.min(every) }
+}
+
+/// The last landed commit (ms) from the keeper's state file; `None` if absent or unreadable.
+pub fn read_last_commit(path: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// Written through a temporary file and a rename, so a crash never leaves half a number.
+pub fn write_last_commit(path: &std::path::Path, ms: u64) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, ms.to_string())?;
+    std::fs::rename(temporary, path)
+}
+
 /// When to try funding again: the normal cadence after a success, soon after a failure.
 pub fn funding_delay(succeeded: bool, every: Duration) -> Duration {
     if succeeded { every } else { FUNDING_RETRY.min(every) }
@@ -53,6 +83,8 @@ pub struct KeeperStatus {
     pub commits: u64,
     pub last_commit_sequence: Option<u64>,
     pub last_commit_at: Option<u64>,
+    /// When the last full cycle landed (the core's commit processed), kept across restarts.
+    pub last_commit_landed_at: Option<u64>,
     /// Snapshot open to closed: how long trading paused.
     pub last_commit_ms: Option<u64>,
     pub funding_updates: u64,
@@ -76,6 +108,8 @@ pub struct Keeper {
     status: Arc<Mutex<Status>>,
     commit_every: Duration,
     funding_every: Duration,
+    /// Holds the last landed commit time so a restart does not commit again early.
+    state_path: Option<std::path::PathBuf>,
 }
 
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
@@ -109,8 +143,8 @@ pub fn funding_mark(best_bid: Option<i64>, best_ask: Option<i64>, oracle: i64, d
 }
 
 impl Keeper {
-    pub fn new(rpc_url: &str, market: &MarketConfig, key: Keypair, status: Arc<Mutex<Status>>, committing: Arc<AtomicBool>, commit_every: Duration, funding_every: Duration) -> Result<Self> {
-        Ok(Self { rpc: Rpc::new(rpc_url)?, rpc_url: rpc_url.to_string(), symbol: market.symbol.clone(), primary: market.primary, bundle: market.bundle.clone(), key, committing, status, commit_every, funding_every })
+    pub fn new(rpc_url: &str, market: &MarketConfig, key: Keypair, status: Arc<Mutex<Status>>, committing: Arc<AtomicBool>, commit_every: Duration, funding_every: Duration, state_path: Option<std::path::PathBuf>) -> Result<Self> {
+        Ok(Self { rpc: Rpc::new(rpc_url)?, rpc_url: rpc_url.to_string(), symbol: market.symbol.clone(), primary: market.primary, bundle: market.bundle.clone(), key, committing, status, commit_every, funding_every, state_path })
     }
 
     pub fn pubkey(&self) -> Pubkey {
@@ -118,8 +152,9 @@ impl Keeper {
     }
 
     pub async fn run(self: Arc<Self>) {
+        let landed = self.state_path.as_deref().and_then(read_last_commit);
         {
-            let initial = KeeperStatus { key: b58(&self.key.pubkey()), ..KeeperStatus::default() };
+            let initial = KeeperStatus { key: b58(&self.key.pubkey()), last_commit_landed_at: landed, ..KeeperStatus::default() };
             let mut status = self.status.lock().await;
             status.market(&self.symbol).keeper = Some(initial.clone());
             if self.primary {
@@ -127,7 +162,8 @@ impl Keeper {
             }
         }
         let start = Instant::now();
-        let (mut next_commit, mut next_funding) = (start + Duration::from_secs(20), start + Duration::from_secs(40));
+        let (mut next_commit, mut next_funding) = (start + first_commit_delay(now_ms(), landed, self.commit_every), start + Duration::from_secs(40));
+        tracing::info!(market = %self.symbol, first_commit_in_s = next_commit.duration_since(start).as_secs(), "commit scheduled");
         loop {
             // Only a market in the rollup has anything to fund, liquidate or commit.
             let core = self.rpc.account(&self.bundle.core).await.ok().flatten();
@@ -162,12 +198,19 @@ impl Keeper {
             }
             if Instant::now() >= next_commit {
                 let committed = self.commit().await;
-                next_commit = Instant::now() + self.commit_every;
+                next_commit = Instant::now() + commit_delay(committed.is_ok(), self.commit_every);
+                let landed_at = now_ms();
+                if let (Ok(_), Some(path)) = (&committed, &self.state_path) {
+                    if let Err(error) = write_last_commit(path, landed_at) {
+                        tracing::warn!(market = %self.symbol, path = %path.display(), "could not save the commit time: {error}");
+                    }
+                }
                 self.record("commit", committed.map(|(sequence, paused)| {
                     move |k: &mut KeeperStatus| {
                         k.commits += 1;
                         k.last_commit_sequence = Some(sequence);
-                        k.last_commit_at = Some(now_ms());
+                        k.last_commit_at = Some(landed_at);
+                        k.last_commit_landed_at = Some(landed_at);
                         k.last_commit_ms = Some(paused);
                     }
                 }))
@@ -370,6 +413,38 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_waits_out_the_interval_from_the_last_landed_commit() {
+        let six_hours = Duration::from_secs(21_600);
+        let now = 1_800_000_000_000;
+        // Never committed (or no state file): the first cycle runs soon after start.
+        assert_eq!(first_commit_delay(now, None, six_hours), Duration::from_secs(20));
+        // Landed an hour ago: wait the remaining five hours, not 20 s (0.027 SOL a restart).
+        assert_eq!(first_commit_delay(now, Some(now - 3_600_000), six_hours), Duration::from_secs(18_000));
+        // Overdue, or a clock that ran backwards: soon, never instantly and never forever.
+        assert_eq!(first_commit_delay(now, Some(now - 30_000_000), six_hours), Duration::from_secs(20));
+        assert_eq!(first_commit_delay(now, Some(now + 3_600_000), six_hours), six_hours);
+    }
+
+    #[test]
+    fn a_failed_commit_retries_within_ten_minutes() {
+        let six_hours = Duration::from_secs(21_600);
+        assert_eq!(commit_delay(true, six_hours), six_hours);
+        assert_eq!(commit_delay(false, six_hours), Duration::from_secs(600));
+        assert_eq!(commit_delay(false, Duration::from_secs(120)), Duration::from_secs(120));
+    }
+
+    #[test]
+    fn the_last_landed_commit_survives_a_restart() {
+        let path = std::env::temp_dir().join(format!("keeper-state-{}", std::process::id()));
+        assert_eq!(read_last_commit(&path), None);
+        write_last_commit(&path, 1_800_000_000_123).unwrap();
+        assert_eq!(read_last_commit(&path), Some(1_800_000_000_123));
+        std::fs::write(&path, "garbage").unwrap();
+        assert_eq!(read_last_commit(&path), None);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn failed_funding_retries_soon() {
