@@ -14,6 +14,7 @@ macro_rules! seeds {
 }
 
 pub mod book;
+pub mod checkpoint;
 pub mod custody;
 pub mod error;
 pub mod exchange;
@@ -82,6 +83,9 @@ pub fn process_instruction(
         PLACE_ORDER => trade::place_order(program_id, accounts, data),
         CANCEL_ORDER => trade::cancel_order(program_id, accounts, data),
         CONSUME_EVENTS => trade::consume_events(program_id, accounts, data),
+        BEGIN_CHECKPOINT => checkpoint::begin(program_id, accounts),
+        CHECKPOINT_USER => checkpoint::checkpoint_user(program_id, accounts),
+        FINISH_CHECKPOINT => checkpoint::finish(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
