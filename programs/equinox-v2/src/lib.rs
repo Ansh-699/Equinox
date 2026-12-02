@@ -19,6 +19,7 @@ pub mod error;
 pub mod exchange;
 pub mod magicblock;
 pub mod market;
+pub mod oracle;
 pub mod risk;
 pub mod state;
 
@@ -76,6 +77,7 @@ pub fn process_instruction(
         SET_MARKET => market::set_market(program_id, accounts, data),
         CREATE_BOOK => market::create_book(program_id, accounts, data),
         REINIT_BOOK => market::reinit_book(program_id, accounts),
+        POST_PRICE => oracle::post_price(program_id, accounts, data),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }
