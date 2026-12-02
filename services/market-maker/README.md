@@ -4,7 +4,7 @@ An always-on Rust service for the V3 markets listed in
 [`config/equinox-deployment.json`](../../config/equinox-deployment.json).
 It replaced a Cloudflare Durable Object that could not sustain the quoting
 tick rate. The service runs market-making, optional keeper jobs, and price
-reporters for PreStocks- or Meteora-priced markets in one process.
+reporters for PreStocks-, Meteora- or Equinox Index-priced markets in one process.
 
 For each market with funded maker and taker seats, a tick:
 - reads the maker's own resting orders from the rollup book;
@@ -99,6 +99,7 @@ browser through the Worker would spend Worker requests.
 | `MM_COMMIT_EVERY_S`, `MM_FUNDING_EVERY_S` | `21600`, `3600` | each commit cycle costs the core 0.027 SOL in the rollup (27 x 0.001) |
 | `MM_KEEPER_STATE_DIR` | `MM_DATA_DIR` (`/var/lib/stockstream`) | `keeper-<SYMBOL>.last-commit` holds the last landed commit, so a restart waits out the interval (status: `lastCommitLandedAt`) |
 | `MM_CORE_MIN_SOL`, `MM_CORE_TOPUP_SOL` | `0.05`, `0.3` | top up a core's rollup balance (commit fees) from the keeper key |
+| `EQUINOX_INDEX_URL`, `MM_INDEX_MAX_AGE_S` | `http://127.0.0.1:8787`, `600` | `index` markets read [`services/index`](../index) and stop posting while it is degraded or its `asOf` is older than the limit |
 | `MAGICBLOCK_RPC_URL` | deployment `magicBlock.rpc` | rollup RPC and websocket |
 | `MARKET_API_URL` | the Equinox Worker | permissionless Pyth snapshot refresh when the rollup price is older than 6 s |
 | `MM_STATUS_ADDR` | `0.0.0.0:8080` | status server (`/v1/mm/status`, `/healthz`) |
@@ -138,3 +139,18 @@ SOL for rollup fees.
 
 The status JSON gains a `keeper` object (commits, last sequence, pause length,
 funding steps, liquidations, errors).
+
+## Reporter
+
+Markets whose `oracle.kind` is `prestocks`, `meteora` or `index` get a price
+reporter signed by the keeper key (opcode 67). An `index` market
+(`{"kind": "index", "symbol": "SPACEX"}`, optional `url` and `maxAgeS`) reads
+`GET /v1/index/SPACEX` and posts its price with the index's confidence clamped
+to 0.9% of the price (the program refuses above 1%). It posts nothing while
+the index is degraded or its `asOf` is too old: the reason is in the status as
+`stopped`, and the on-chain price ages until the health check alerts.
+
+The status `reporter` object reports `source`, `sourceAsOf` and `sourceAgeS`,
+`indexSpread`, `onchainAgeS`, and `lastLandedAt` / `lastLandedSignature`: when
+the on-chain snapshot last carried a post's publish time, which proves it
+landed (`lastPostedAt` is only the attempt).

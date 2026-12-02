@@ -12,7 +12,10 @@
 //! - `EQUINOX_DEPLOYMENT`: deployment JSON path (default: the one compiled in);
 //!   its `markets` list names every market (the first is primary). Markets with
 //!   `oracle.kind = "prestocks"` (a PreStocks token) or `"meteora"` (a graduated
-//!   DAMM v2 pool, priced per `lot` tokens) get a price reporter (the keeper key reports).
+//!   DAMM v2 pool, priced per `lot` tokens) or `"index"` (the Equinox Index service,
+//!   `symbol` and optional `url`/`maxAgeS`) get a price reporter (the keeper key reports).
+//! - `EQUINOX_INDEX_URL`: the index service for `index` markets without a `url` (default http://127.0.0.1:8787)
+//! - `MM_INDEX_MAX_AGE_S`: stop posting when the index's `asOf` is older than this (default 600)
 //! - `SOLANA_RPC_URL`: Solana RPC for the reporter's L1 posts (default devnet)
 //! - `SOLANA_SEND_URL`: where the reporter sends its posts (default the public devnet RPC)
 //! - `MM_DATA_DIR`: where reporter-priced markets' candles persist (default /var/lib/stockstream)
@@ -30,7 +33,7 @@ use equinox_market_maker::candles::PriceHistory;
 use serde_json::Value;
 use equinox_market_maker::keeper::Keeper;
 use equinox_market_maker::maker::{Maker, MarketConfig, Status};
-use equinox_market_maker::reporter::{PriceSource, Reporter};
+use equinox_market_maker::reporter::{price_source, PriceSource, Reporter};
 use equinox_market_maker::solana::{b58, pubkey, Keypair};
 use equinox_market_maker::v3::Bundle;
 use tokio::sync::Mutex;
@@ -64,6 +67,8 @@ async fn main() -> Result<()> {
         path.iter().try_fold(&deployment, |node, key| node.get(*key)).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("deployment is missing {}", path.join(".")))
     };
     let program = pubkey(&field(&["programId"])?)?;
+    let index_url = env("EQUINOX_INDEX_URL").unwrap_or_else(|| "http://127.0.0.1:8787".into());
+    let index_max_age_s = env("MM_INDEX_MAX_AGE_S").and_then(|v| v.parse().ok()).unwrap_or(600);
     // (market, where its price comes from when this service reports it)
     let markets: Vec<(MarketConfig, Option<PriceSource>)> = match deployment.get("markets").and_then(Value::as_array) {
         Some(list) => list
@@ -71,12 +76,7 @@ async fn main() -> Result<()> {
             .enumerate()
             .map(|(index, market)| {
                 let text = |key: &str| market[key].as_str().ok_or_else(|| anyhow!("market {index} is missing {key}"));
-                let oracle = &market["oracle"];
-                let token = match oracle["kind"].as_str() {
-                    Some("prestocks") => oracle["token"].as_str().map(|token| PriceSource::PreStocks { token: token.to_string() }),
-                    Some("meteora") => Some(PriceSource::MeteoraPool { pool: pubkey(oracle["pool"].as_str().ok_or_else(|| anyhow!("market {index}: meteora oracle needs a pool"))?)?, lot: oracle["lot"].as_f64().unwrap_or(1_000_000.0) }),
-                    _ => None,
-                };
+                let token = price_source(&market["oracle"], &index_url, index_max_age_s).with_context(|| format!("market {index}"))?;
                 Ok((MarketConfig { symbol: text("symbol")?.to_string(), bundle: Bundle::derive(program, pubkey(text("core")?)?, pubkey(text("oracleSnapshot")?)?), reporter_priced: token.is_some(), primary: index == 0 }, token))
             })
             .collect::<Result<_>>()?,
