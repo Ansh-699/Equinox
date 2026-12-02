@@ -9,6 +9,6 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["lib/**/*.test.ts", "clients/**/*.test.ts", "features/**/*.test.ts"],
+    include: ["lib/**/*.test.ts", "clients/**/*.test.ts", "features/**/*.test.ts", "services/keeper-v2/**/*.test.ts"],
   },
 });
