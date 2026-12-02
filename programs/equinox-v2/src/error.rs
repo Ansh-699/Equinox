@@ -36,6 +36,8 @@ pub enum Error {
     InsufficientCollateral = 0x701D,
     MagicBlockInvalidAccount = 0x701E,
     NotImplemented = 0x701F,
+    RedeemLocked = 0x7020,
+    LpLimit = 0x7021,
 }
 
 impl From<Error> for ProgramError {

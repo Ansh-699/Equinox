@@ -45,9 +45,34 @@ pub fn void_old_epoch(pos: &mut Position, market: &mut Market) -> Result<(), Err
         mark_dirty(pos, market)?;
         pos.reserved_margin = 0;
         pos.open_orders = 0;
+        pos.open_lots = 0;
         pos.book_epoch = market.book_epoch;
     }
     Ok(())
+}
+
+/// Checks who may trade `owner`'s account: the owner itself, or the LP
+/// vault's strategy key with the `LpConfig` as the authority account.
+/// Returns the config when the strategy acts, so its limits apply.
+pub fn authorize<'a>(
+    program_id: &Address,
+    signer: &AccountView,
+    owner: &[u8; 32],
+    authority: Option<&'a AccountView>,
+) -> Result<Option<&'a LpConfig>, ProgramError> {
+    if !signer.is_signer() {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let key = signer.address().to_bytes();
+    if key == *owner {
+        return Ok(None);
+    }
+    let view = authority.ok_or(Error::Unauthorized)?;
+    let config = load::<LpConfig, 1>(view, &[LP_CONFIG_SEED], program_id, false).map_err(|_| Error::Unauthorized)?;
+    if config.strategy != key || *owner != fund_owner(FUND_LP_VAULT, program_id).to_bytes() {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok(Some(config))
 }
 
 /// Applies a fill to one party and keeps the market's open interest.
@@ -69,9 +94,10 @@ fn settle(pos: &mut Position, collateral: &mut i64, market: &mut Market, quantit
     Ok(())
 }
 
-/// 11 `PlaceOrder` (rollup): `[owner (s), exchange, user (w), receipt,
+/// 11 `PlaceOrder` (rollup): `[signer (s), exchange, user (w), receipt,
 /// ticket, market (w), price_board, fill_ring (w), bid pages (w) x P, ask
-/// pages (w) x P]`, data `side u8, kind u8, self_trade u8, price i64,
+/// pages (w) x P]`, then the authority account when the signer is not the
+/// account's owner (see `authorize`). Data `side u8, kind u8, self_trade u8, price i64,
 /// quantity u64, client_order_id u64`. Price is quote atoms per lot and a
 /// multiple of the tick; quantity is lots.
 pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
@@ -84,9 +110,8 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let price = data.i64()?;
     let mut quantity = data.u64()?;
     let client_order_id = data.u64()?;
-    if !owner.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
+    let key = cast::<UserAccount>(bytes(user))?.owner;
+    let strategy = authorize(program_id, owner, &key, pages.get(2 * BOOK_PAGES_PER_SIDE))?;
     if side > ASK || kind > POST_ONLY || stp > STP_DECREMENT_TAKE {
         return Err(Error::InvalidInstruction.into());
     }
@@ -108,8 +133,13 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let slot = risk::price_slot(board, m.index)?;
     let now = now()?;
     let reduce_only = m.mode == MODE_REDUCE_ONLY || slot.price <= 0 || now > slot.publish_time + risk::MAX_PRICE_AGE;
+    if let Some(config) = strategy {
+        let distance = (i128::from(price) - i128::from(slot.price)).abs() * risk::BPS;
+        if distance > i128::from(config.band_bps) * i128::from(slot.price) {
+            return Err(Error::LpLimit.into());
+        }
+    }
 
-    let key = owner.address().to_bytes();
     let account = custody::load_user(program_id, &key, user, receipt, ticket)?;
     let market_key = *market_view.address();
     let ring = load_ring(ring_view, program_id, &market_key, m)?;
@@ -152,6 +182,7 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
                     mark_dirty(pos, m)?;
                     pos.reserved_margin = pos.reserved_margin.checked_sub(maker.reserve as i64).ok_or(Error::ArithmeticOverflow)?;
                     pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
+                    pos.open_lots = pos.open_lots.checked_sub(maker.quantity).ok_or(Error::ArithmeticOverflow)?;
                     continue;
                 }
                 STP_DECREMENT_TAKE => {
@@ -224,8 +255,10 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
         mark_dirty(pos, m)?;
         pos.reserved_margin = pos.reserved_margin.checked_add(reserve).ok_or(Error::ArithmeticOverflow)?;
         pos.open_orders += 1;
+        pos.open_lots = pos.open_lots.checked_add(remaining).ok_or(Error::ArithmeticOverflow)?;
         rested = true;
     }
+    let exposure = u128::from(pos.base.unsigned_abs()) + u128::from(pos.open_lots);
 
     let base_after = pos.base;
     account.collateral = collateral;
@@ -238,6 +271,11 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
         return Err(Error::OpenInterestCap.into());
     }
     let reduced = !rested && base_after.unsigned_abs() <= base_before.unsigned_abs();
+    if let Some(config) = strategy {
+        if !reduced && exposure > u128::from(config.max_position[m.index as usize]) {
+            return Err(Error::LpLimit.into());
+        }
+    }
     if !reduced {
         let health = risk::health(account, board, now)?;
         if health.stale || health.equity < health.initial {
@@ -247,9 +285,10 @@ pub fn place_order(program_id: &Address, accounts: &[AccountView], data: &mut Re
     Ok(())
 }
 
-/// 12 `CancelOrder` (rollup): `[owner (s), exchange, user (w), receipt,
-/// ticket, market (w), pages of the order's side (w) x P]`, data `side u8,
-/// sequence u64, price i64` (the order's key).
+/// 12 `CancelOrder` (rollup): `[signer (s), exchange, user (w), receipt,
+/// ticket, market (w), pages of the order's side (w) x P]`, then the
+/// authority account as in `PlaceOrder`. Data `side u8, sequence u64, price
+/// i64` (the order's key).
 pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [owner, exchange, user, receipt, ticket, market_view, pages @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -257,9 +296,6 @@ pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut R
     let side = data.u8()?;
     let sequence = data.u64()?;
     let price = data.i64()?;
-    if !owner.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
     if side > ASK || price <= 0 || pages.len() < BOOK_PAGES_PER_SIDE {
         return Err(Error::InvalidInstruction.into());
     }
@@ -268,7 +304,8 @@ pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut R
     if m.checkpoint_lock != 0 {
         return Err(Error::CheckpointInProgress.into());
     }
-    let key = owner.address().to_bytes();
+    let key = cast::<UserAccount>(bytes(user))?.owner;
+    authorize(program_id, owner, &key, pages.get(BOOK_PAGES_PER_SIDE))?;
     let account = custody::load_user(program_id, &key, user, receipt, ticket)?;
     let market_key = *market_view.address();
     for (i, page) in pages[..BOOK_PAGES_PER_SIDE].iter().enumerate() {
@@ -286,6 +323,7 @@ pub fn cancel_order(program_id: &Address, accounts: &[AccountView], data: &mut R
     mark_dirty(pos, m)?;
     pos.reserved_margin = pos.reserved_margin.checked_sub(leaf.reserve as i64).ok_or(Error::ArithmeticOverflow)?;
     pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
+    pos.open_lots = pos.open_lots.checked_sub(leaf.quantity).ok_or(Error::ArithmeticOverflow)?;
     Ok(())
 }
 
@@ -319,6 +357,7 @@ pub fn consume_events(program_id: &Address, accounts: &[AccountView], data: &mut
             if event.order_done != 0 {
                 pos.open_orders = pos.open_orders.checked_sub(1).ok_or(Error::ArithmeticOverflow)?;
             }
+            pos.open_lots = pos.open_lots.checked_sub(event.quantity).ok_or(Error::ArithmeticOverflow)?;
         }
         void_old_epoch(pos, m)?;
         let signed = if event.maker_side == BID { event.quantity as i64 } else { -(event.quantity as i64) };

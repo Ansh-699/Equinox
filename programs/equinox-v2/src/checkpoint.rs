@@ -17,8 +17,23 @@ use crate::{
     state::*,
 };
 
-fn load_checkpoint_mut<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a mut Checkpoint, ProgramError> {
+pub fn load_checkpoint_mut<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a mut Checkpoint, ProgramError> {
     load_mut::<Checkpoint, 1>(view, &[CHECKPOINT_SEED], program_id)
+}
+
+/// Flags an account whose collateral moved outside its position slots (LP
+/// shares, liquidation rewards, bad-debt cover) so the next checkpoint must
+/// write it. Both sides of such a move are flagged, so a reset can never
+/// restore one side of it without the other.
+pub fn mark_user_dirty(user: &mut UserAccount, ckpt: &mut Checkpoint) -> Result<(), Error> {
+    if ckpt.in_progress != 0 {
+        return Err(Error::CheckpointInProgress);
+    }
+    if user.flags & USER_DIRTY == 0 {
+        user.flags |= USER_DIRTY;
+        ckpt.dirty_users = ckpt.dirty_users.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+    }
+    Ok(())
 }
 
 /// Loads every listed market in index order.
@@ -65,6 +80,7 @@ pub fn begin(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         Ok(())
     })?;
     ckpt.in_progress = 1;
+    ckpt.dirty_remaining = ckpt.dirty_users;
     // Ids carry the clock in the high bits so one never repeats after a
     // rollup reset that dropped an unfinished checkpoint: a user record
     // committed under the dropped id must not count as already written.
@@ -93,8 +109,13 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
     }
     let owner = cast::<UserAccount>(bytes(user))?.owner;
     let account = custody::load_user(program_id, &owner, user, receipt, ticket)?;
-    if account.ckpt_id == ckpt.pending_id || !account.positions.iter().any(|p| p.needs_checkpoint()) {
+    if account.ckpt_id == ckpt.pending_id || !account.needs_checkpoint() {
         return Err(Error::NothingToCheckpoint.into());
+    }
+    if account.flags & USER_DIRTY != 0 {
+        account.flags &= !USER_DIRTY;
+        ckpt.dirty_users = ckpt.dirty_users.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
+        ckpt.dirty_remaining = ckpt.dirty_remaining.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
     }
     let mut markets = rest.iter();
     for pos in account.positions.iter_mut().filter(|p| p.market != NO_MARKET) {
@@ -153,6 +174,9 @@ pub fn finish(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
     if ckpt.in_progress == 0 {
         return Err(Error::CheckpointNotInProgress.into());
+    }
+    if ckpt.dirty_remaining != 0 {
+        return Err(Error::CheckpointIncomplete.into());
     }
     for_each_market(program_id, state, markets, |m| {
         if m.ckpt_remaining != 0 {

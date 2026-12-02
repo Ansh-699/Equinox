@@ -42,6 +42,7 @@ pub const RING_SEED: &[u8] = b"fills";
 /// can ever request a withdrawal.
 pub const INSURANCE_SEED: &[u8] = b"insurance";
 pub const LP_VAULT_SEED: &[u8] = b"lp-vault";
+pub const LP_CONFIG_SEED: &[u8] = b"lp-config";
 pub const FUND_INSURANCE: u8 = 0;
 pub const FUND_LP_VAULT: u8 = 1;
 
@@ -148,7 +149,8 @@ pub struct Position {
     pub funding_index: i64,
     /// Checkpoint id this slot was last counted in.
     pub ckpt_seen: u64,
-    pub _reserved: u64,
+    /// Lots resting in this market's book under `book_epoch`, both sides.
+    pub open_lots: u64,
 }
 
 pub const POSITION_DIRTY: u8 = 1;
@@ -166,7 +168,7 @@ impl Position {
         reserved_margin: 0,
         funding_index: 0,
         ckpt_seen: 0,
-        _reserved: 0,
+        open_lots: 0,
     };
 
     pub fn is_dirty(&self) -> bool {
@@ -201,9 +203,19 @@ pub struct UserAccount {
     pub ckpt_id: u64,
     pub ckpt_limit: u64,
     pub ckpt_deposits: u64,
-    pub _reserved: [u8; 32],
+    /// LP vault shares held. On the LP vault's own account: shares issued.
+    pub lp_shares: u64,
+    /// Shares asked to redeem, and when.
+    pub lp_redeem_shares: u64,
+    pub lp_redeem_at: i64,
+    /// `USER_DIRTY`: collateral moved outside any position slot since the
+    /// last checkpoint, so the next checkpoint must write this account.
+    pub flags: u8,
+    pub _pad1: [u8; 7],
     pub positions: [Position; MAX_POSITIONS],
 }
+
+pub const USER_DIRTY: u8 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -230,7 +242,11 @@ pub struct Checkpoint {
     pub finished_at: i64,
     /// Users written in the pending checkpoint.
     pub users_written: u64,
-    pub _reserved: [u8; 32],
+    /// Accounts flagged `USER_DIRTY`, and of those not yet written in the
+    /// pending checkpoint.
+    pub dirty_users: u64,
+    pub dirty_remaining: u64,
+    pub _reserved: [u8; 16],
 }
 
 #[repr(C)]
@@ -304,6 +320,26 @@ pub struct Market {
     pub funding_premium_bps: i64,
     pub _funding_reserved: [u8; 40],
     pub _reserved: [u8; 72],
+}
+
+/// LP vault limits (L1 only; read in the rollup). The strategy key may
+/// place and cancel the vault's orders within `band_bps` of the index and
+/// within `max_position` lots per market (resting lots included); it can
+/// never withdraw.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LpConfig {
+    pub disc: [u8; 8],
+    pub version: u8,
+    pub bump: u8,
+    pub _pad: [u8; 6],
+    pub strategy: [u8; 32],
+    pub band_bps: u16,
+    pub _pad1: [u8; 6],
+    /// Seconds between a redemption request and the redemption.
+    pub redeem_delay: i64,
+    /// Per market, in lots; 0 = the strategy may not trade it.
+    pub max_position: [u64; MAX_MARKETS],
 }
 
 pub const BOOK_NODES_PER_PAGE: usize = 115;
@@ -390,6 +426,9 @@ unsafe impl Layout for PriceBoard {
 unsafe impl Layout for Market {
     const DISC: [u8; 8] = *b"EQ2MRKT_";
 }
+unsafe impl Layout for LpConfig {
+    const DISC: [u8; 8] = *b"EQ2LPCFG";
+}
 unsafe impl Layout for BookPageHeader {
     const DISC: [u8; 8] = *b"EQ2BOOK_";
     const LEN: usize = BOOK_PAGE_SIZE;
@@ -409,6 +448,7 @@ const _: () = {
     assert!(size_of::<PriceSlot>() == 56);
     assert!(size_of::<PriceBoard>() == 16 + 56 * MAX_MARKETS);
     assert!(size_of::<Market>() == 256);
+    assert!(size_of::<LpConfig>() == 576);
     assert!(size_of::<BookPageHeader>() == 64);
     assert!(size_of::<FillEvent>() == 88);
     assert!(size_of::<FillRingHeader>() == 64);
@@ -518,6 +558,11 @@ impl Exchange {
 }
 
 impl UserAccount {
+    /// The next checkpoint must write this account.
+    pub fn needs_checkpoint(&self) -> bool {
+        self.flags & USER_DIRTY != 0 || self.positions.iter().any(|p| p.needs_checkpoint())
+    }
+
     pub fn slot(&self, market: u16) -> Option<usize> {
         self.positions.iter().position(|p| p.market == market)
     }

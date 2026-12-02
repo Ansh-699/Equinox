@@ -19,6 +19,7 @@ pub mod custody;
 pub mod error;
 pub mod exchange;
 pub mod funding;
+pub mod lp;
 pub mod magicblock;
 pub mod market;
 pub mod oracle;
@@ -55,6 +56,10 @@ pub mod opcode {
     pub const PAY_WITHDRAWAL: u8 = 18;
     pub const UPDATE_FUNDING: u8 = 19;
     pub const OPEN_FUND: u8 = 20;
+    pub const SET_LP_CONFIG: u8 = 22;
+    pub const LP_DEPOSIT: u8 = 23;
+    pub const LP_REQUEST_REDEEM: u8 = 24;
+    pub const LP_REDEEM: u8 = 25;
 }
 
 pub fn process_instruction(
@@ -92,6 +97,10 @@ pub fn process_instruction(
         PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
         UPDATE_FUNDING => funding::update_funding(program_id, accounts),
         OPEN_FUND => custody::open_fund(program_id, accounts, data),
+        SET_LP_CONFIG => lp::set_lp_config(program_id, accounts, data),
+        LP_DEPOSIT => lp::lp_deposit(program_id, accounts, data),
+        LP_REQUEST_REDEEM => lp::lp_request_redeem(program_id, accounts, data),
+        LP_REDEEM => lp::lp_redeem(program_id, accounts),
         _ => Err(Error::InvalidInstruction.into()),
     }
 }

@@ -78,6 +78,15 @@ pub fn market(index: u16) -> Address {
 pub fn page(market: &Address, side: u8, page: u8) -> Address {
     pda(&[BOOK_SEED, market.as_ref(), &[side], &[page]])
 }
+pub fn lp_config() -> Address {
+    pda(&[LP_CONFIG_SEED])
+}
+pub fn lp_owner() -> Address {
+    fund_owner(FUND_LP_VAULT, &ID)
+}
+pub fn insurance_owner() -> Address {
+    fund_owner(FUND_INSURANCE, &ID)
+}
 pub fn ring(market: &Address) -> Address {
     pda(&[RING_SEED, market.as_ref()])
 }
@@ -453,7 +462,7 @@ impl Env {
         self.begin_checkpoint().expect("BeginCheckpoint");
         for owner in self.owners.clone() {
             let account = self.get::<UserAccount>(&user(&owner));
-            if account.positions.iter().any(|p| p.needs_checkpoint()) {
+            if account.needs_checkpoint() {
                 self.checkpoint_user(&owner).expect("CheckpointUser");
             }
         }
@@ -519,6 +528,64 @@ impl Env {
         let mut accounts = vec![r(exchange()), w(*market), w(board())];
         accounts.extend(Self::page_metas(market));
         self.send_admin(ix(vec![UPDATE_FUNDING], accounts))
+    }
+
+    pub fn set_lp_config(&mut self, strategy: &Address, band_bps: u16, redeem_delay: i64, market: u16, cap: u64) -> Result<TransactionMetadata, String> {
+        let mut data = vec![SET_LP_CONFIG];
+        data.extend_from_slice(strategy.as_ref());
+        data.extend_from_slice(&band_bps.to_le_bytes());
+        data.extend_from_slice(&redeem_delay.to_le_bytes());
+        data.extend_from_slice(&market.to_le_bytes());
+        data.extend_from_slice(&cap.to_le_bytes());
+        let a = self.admin.pubkey();
+        self.send_admin(ix(data, vec![ws(a), r(exchange()), w(lp_config()), r(SYSTEM)]))
+    }
+
+    pub fn lp_deposit(&mut self, owner: &Keypair, amount: u64) -> Result<TransactionMetadata, String> {
+        let key = owner.pubkey();
+        let mut data = vec![LP_DEPOSIT];
+        data.extend_from_slice(&amount.to_le_bytes());
+        let accounts = vec![rs(key), r(exchange()), w(user(&key)), r(receipt(&key)), r(ticket(&key)), w(user(&lp_owner())), r(board()), w(checkpoint())];
+        self.send(ix(data, accounts), &[owner])
+    }
+
+    pub fn lp_request_redeem(&mut self, owner: &Keypair, shares: u64) -> Result<TransactionMetadata, String> {
+        let key = owner.pubkey();
+        let mut data = vec![LP_REQUEST_REDEEM];
+        data.extend_from_slice(&shares.to_le_bytes());
+        self.send(ix(data, vec![rs(key), r(exchange()), w(user(&key)), r(receipt(&key)), r(ticket(&key))]), &[owner])
+    }
+
+    pub fn lp_redeem(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
+        let key = owner.pubkey();
+        let accounts = vec![
+            rs(key), r(exchange()), r(lp_config()), w(user(&key)), r(receipt(&key)), r(ticket(&key)),
+            w(user(&lp_owner())), r(board()), w(checkpoint()),
+        ];
+        self.send(ix(vec![LP_REDEEM], accounts), &[owner])
+    }
+
+    /// `PlaceOrder` signed by `signer` for `owner`'s account, with an
+    /// authority account appended.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_for(&mut self, signer: &Keypair, owner: &Address, authority: Address, market: &Address, side: u8, kind: u8, price: i64, quantity: u64) -> Result<TransactionMetadata, String> {
+        let mut instruction = Self::place_ix(owner, market, side, kind, STP_ABORT, price, quantity);
+        instruction.accounts[0] = rs(signer.pubkey());
+        instruction.accounts.push(r(authority));
+        self.send(instruction, &[signer])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn cancel_for(&mut self, signer: &Keypair, owner: &Address, authority: Address, market: &Address, side: u8, sequence: u64, price: i64) -> Result<TransactionMetadata, String> {
+        let mut data = vec![CANCEL_ORDER, side];
+        data.extend_from_slice(&sequence.to_le_bytes());
+        data.extend_from_slice(&price.to_le_bytes());
+        let mut accounts = vec![rs(signer.pubkey()), r(exchange()), w(user(owner)), r(receipt(owner)), r(ticket(owner)), w(*market)];
+        for p in 0..BOOK_PAGES_PER_SIDE as u8 {
+            accounts.push(w(page(market, side, p)));
+        }
+        accounts.push(r(authority));
+        self.send(ix(data, accounts), &[signer])
     }
 
     pub fn collateral(&self, owner: &Address) -> i64 {

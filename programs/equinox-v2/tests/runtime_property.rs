@@ -101,7 +101,7 @@ impl World {
         for (i, t) in self.traders.iter().enumerate() {
             let key = t.pubkey();
             let account = self.env.get::<UserAccount>(&user(&key));
-            if account.positions.iter().any(|p| p.needs_checkpoint()) {
+            if account.needs_checkpoint() {
                 self.env.checkpoint_user(&key).unwrap();
                 self.l1_users[i] = self.env.data(&user(&key));
             }
