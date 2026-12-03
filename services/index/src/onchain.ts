@@ -10,10 +10,12 @@ const OFFSET = { exponent: 49, price: 53, confidence: 61, publish: 69, sequence:
 export function decodeSnapshot(bytes: Uint8Array): Snapshot | null {
   if (bytes.length !== SIZE || new TextDecoder().decode(bytes.subarray(0, 8)) !== DISCRIMINATOR) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const scale = 10 ** view.getInt32(OFFSET.exponent, true);
+  const exponent = view.getInt32(OFFSET.exponent, true);
+  // Divide for negative exponents: 10 ** -5 is inexact (and differs between V8 versions), 10 ** 5 is not.
+  const scaled = (raw: bigint) => (exponent < 0 ? Number(raw) / 10 ** -exponent : Number(raw) * 10 ** exponent);
   return {
-    price: Number(view.getBigInt64(OFFSET.price, true)) * scale,
-    confidence: Number(view.getBigUint64(OFFSET.confidence, true)) * scale,
+    price: scaled(view.getBigInt64(OFFSET.price, true)),
+    confidence: scaled(view.getBigUint64(OFFSET.confidence, true)),
     publishedAt: Number(view.getBigUint64(OFFSET.publish, true)),
     sequence: Number(view.getBigUint64(OFFSET.sequence, true)),
     open: bytes[OFFSET.status] === 0,
