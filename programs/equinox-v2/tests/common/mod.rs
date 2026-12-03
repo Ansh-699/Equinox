@@ -103,12 +103,20 @@ pub fn code(error: Error) -> String {
 pub fn assert_err(result: Result<TransactionMetadata, String>, error: Error) {
     match result {
         Ok(_) => panic!("expected {error:?}, got success"),
-        Err(text) => assert!(text.contains(&code(error)), "expected {error:?} ({}), got {text}", code(error)),
+        Err(text) => assert!(
+            text.contains(&code(error)),
+            "expected {error:?} ({}), got {text}",
+            code(error)
+        ),
     }
 }
 
 pub fn ix(data: Vec<u8>, accounts: Vec<AccountMeta>) -> Instruction {
-    Instruction { program_id: ID, accounts, data }
+    Instruction {
+        program_id: ID,
+        accounts,
+        data,
+    }
 }
 pub fn w(address: Address) -> AccountMeta {
     AccountMeta::new(address, false)
@@ -145,15 +153,25 @@ impl Env {
     /// local mode, the admin as reporter and keeper.
     pub fn new() -> Self {
         let mut svm = LiteSVM::new();
-        svm.add_program_from_file(ID, program_path()).expect("build equinox_v2.so first");
+        svm.add_program_from_file(ID, program_path())
+            .expect("build equinox_v2.so first");
         let admin = Keypair::new_from_array([1; 32]);
         svm.airdrop(&admin.pubkey(), 1_000_000_000_000).unwrap();
         let mint = Address::new_from_array([2; 32]);
-        let mut env = Self { svm, admin, mint, now: START, owners: vec![], markets: vec![], sent: vec![] };
+        let mut env = Self {
+            svm,
+            admin,
+            mint,
+            now: START,
+            owners: vec![],
+            markets: vec![],
+            sent: vec![],
+        };
         env.set_time(START);
         env.install(mint, vec![0; Mint::LEN], TOKENKEG);
         let admin_key = env.admin.pubkey();
-        env.send_admin(token_ix::initialize_mint2(&TOKENKEG, &mint, &admin_key, None, 6).unwrap()).unwrap();
+        env.send_admin(token_ix::initialize_mint2(&TOKENKEG, &mint, &admin_key, None, 6).unwrap())
+            .unwrap();
         env.init_exchange([0; 32]).expect("InitExchange");
         let a = env.admin.pubkey();
         env.send_admin(ix(
@@ -161,7 +179,8 @@ impl Env {
             vec![ws(a), r(exchange()), w(checkpoint()), w(board()), r(SYSTEM)],
         ))
         .expect("InitSingletons");
-        env.set_roles(&[0; 32], &[0; 32], &a.to_bytes(), &[0; 32], &a.to_bytes()).expect("SetRoles");
+        env.set_roles(&[0; 32], &[0; 32], &a.to_bytes(), &[0; 32], &a.to_bytes())
+            .expect("SetRoles");
         env
     }
 
@@ -173,7 +192,15 @@ impl Env {
         let a = self.admin.pubkey();
         self.send_admin(ix(
             data,
-            vec![ws(a), w(exchange()), r(vault_authority()), w(vault()), r(self.mint), r(TOKENKEG), r(SYSTEM)],
+            vec![
+                ws(a),
+                w(exchange()),
+                r(vault_authority()),
+                w(vault()),
+                r(self.mint),
+                r(TOKENKEG),
+                r(SYSTEM),
+            ],
         ))
     }
 
@@ -204,11 +231,25 @@ impl Env {
 
     pub fn install(&mut self, address: Address, data: Vec<u8>, owner: Address) {
         let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
-        self.svm.set_account(address, Account { lamports, data, owner, executable: false, rent_epoch: 0 }).unwrap();
+        self.svm
+            .set_account(
+                address,
+                Account {
+                    lamports,
+                    data,
+                    owner,
+                    executable: false,
+                    rent_epoch: 0,
+                },
+            )
+            .unwrap();
     }
 
     pub fn data(&self, address: &Address) -> Vec<u8> {
-        self.svm.get_account(address).map(|a| a.data).unwrap_or_default()
+        self.svm
+            .get_account(address)
+            .map(|a| a.data)
+            .unwrap_or_default()
     }
 
     pub fn set_data(&mut self, address: Address, data: Vec<u8>) {
@@ -227,14 +268,20 @@ impl Env {
         read(&self.data(address))
     }
 
-    pub fn send(&mut self, instruction: Instruction, signers: &[&Keypair]) -> Result<TransactionMetadata, String> {
+    pub fn send(
+        &mut self,
+        instruction: Instruction,
+        signers: &[&Keypair],
+    ) -> Result<TransactionMetadata, String> {
         self.svm.expire_blockhash();
         if instruction.program_id == ID {
             self.sent.push(instruction.clone());
         }
         let message = Message::new(&[instruction], Some(&signers[0].pubkey()));
         let tx = Transaction::new(signers, message, self.svm.latest_blockhash());
-        self.svm.send_transaction(tx).map_err(|f| format!("{:?} | {}", f.err, f.meta.pretty_logs()))
+        self.svm
+            .send_transaction(tx)
+            .map_err(|f| format!("{:?} | {}", f.err, f.meta.pretty_logs()))
     }
 
     pub fn send_admin(&mut self, instruction: Instruction) -> Result<TransactionMetadata, String> {
@@ -243,7 +290,11 @@ impl Env {
     }
 
     pub fn ata(&self, owner: &Address) -> Address {
-        Address::find_program_address(&[owner.as_ref(), TOKENKEG.as_ref(), self.mint.as_ref()], &ATA_PROGRAM).0
+        Address::find_program_address(
+            &[owner.as_ref(), TOKENKEG.as_ref(), self.mint.as_ref()],
+            &ATA_PROGRAM,
+        )
+        .0
     }
 
     pub fn token_balance(&self, address: &Address) -> u64 {
@@ -261,10 +312,14 @@ impl Env {
         let key = owner.pubkey();
         let ata = self.ata(&key);
         self.install(ata, vec![0; TokenAccount::LEN], TOKENKEG);
-        self.send_admin(token_ix::initialize_account3(&TOKENKEG, &ata, &self.mint, &key).unwrap()).unwrap();
+        self.send_admin(token_ix::initialize_account3(&TOKENKEG, &ata, &self.mint, &key).unwrap())
+            .unwrap();
         if tokens > 0 {
             let admin = self.admin.pubkey();
-            self.send_admin(token_ix::mint_to(&TOKENKEG, &self.mint, &ata, &admin, &[], tokens).unwrap()).unwrap();
+            self.send_admin(
+                token_ix::mint_to(&TOKENKEG, &self.mint, &ata, &admin, &[], tokens).unwrap(),
+            )
+            .unwrap();
         }
         self.open_account(&owner).expect("OpenAccount");
         owner
@@ -273,7 +328,17 @@ impl Env {
     pub fn open_account(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let result = self.send(
-            ix(vec![OPEN_ACCOUNT], vec![ws(key), r(exchange()), w(receipt(&key)), w(user(&key)), w(ticket(&key)), r(SYSTEM)]),
+            ix(
+                vec![OPEN_ACCOUNT],
+                vec![
+                    ws(key),
+                    r(exchange()),
+                    w(receipt(&key)),
+                    w(user(&key)),
+                    w(ticket(&key)),
+                    r(SYSTEM),
+                ],
+            ),
             &[owner],
         );
         if result.is_ok() {
@@ -296,7 +361,14 @@ impl Env {
         let a = self.admin.pubkey();
         self.send_admin(ix(
             vec![OPEN_FUND, kind],
-            vec![ws(a), r(exchange()), w(receipt(&owner)), w(user(&owner)), w(ticket(&owner)), r(SYSTEM)],
+            vec![
+                ws(a),
+                r(exchange()),
+                w(receipt(&owner)),
+                w(user(&owner)),
+                w(ticket(&owner)),
+                r(SYSTEM),
+            ],
         ))
     }
 
@@ -305,7 +377,20 @@ impl Env {
         let mut data = vec![DEPOSIT];
         data.extend_from_slice(&amount.to_le_bytes());
         let ata = self.ata(&key);
-        self.send(ix(data, vec![rs(key), r(exchange()), w(receipt(&key)), w(ata), w(vault()), r(TOKENKEG)]), &[owner])
+        self.send(
+            ix(
+                data,
+                vec![
+                    rs(key),
+                    r(exchange()),
+                    w(receipt(&key)),
+                    w(ata),
+                    w(vault()),
+                    r(TOKENKEG),
+                ],
+            ),
+            &[owner],
+        )
     }
 
     /// Lists a market (10% initial, 5% maintenance, 10x) and creates its
@@ -325,13 +410,21 @@ impl Env {
         data.extend_from_slice(&leverage.to_le_bytes());
         data.extend_from_slice(&max_oi.to_le_bytes());
         let a = self.admin.pubkey();
-        self.send_admin(ix(data, vec![ws(a), w(exchange()), w(address), r(SYSTEM)])).expect("ListMarket");
+        self.send_admin(ix(data, vec![ws(a), w(exchange()), w(address), r(SYSTEM)]))
+            .expect("ListMarket");
         self.markets.push(address);
         self.create_books(&address);
         address
     }
 
-    pub fn create_book_account(&mut self, market: &Address, kind: u8, side: u8, page: u8, target: Address) -> Result<TransactionMetadata, String> {
+    pub fn create_book_account(
+        &mut self,
+        market: &Address,
+        kind: u8,
+        side: u8,
+        page: u8,
+        target: Address,
+    ) -> Result<TransactionMetadata, String> {
         let a = self.admin.pubkey();
         self.send_admin(ix(
             vec![CREATE_BOOK, kind, side, page],
@@ -350,17 +443,25 @@ impl Env {
     pub fn create_books(&mut self, market: &Address) {
         for side in [BID, ASK] {
             for p in 0..BOOK_PAGES_PER_SIDE as u8 {
-                self.create_book_account(market, 0, side, p, page(market, side, p)).expect("CreateBook page");
+                self.create_book_account(market, 0, side, p, page(market, side, p))
+                    .expect("CreateBook page");
             }
         }
-        self.create_book_account(market, 1, 0, 0, ring(market)).expect("CreateBook ring");
+        self.create_book_account(market, 1, 0, 0, ring(market))
+            .expect("CreateBook ring");
     }
 
     pub fn market_index(&self, market: &Address) -> u16 {
         self.get::<Market>(market).index
     }
 
-    pub fn post_price_at(&mut self, market: &Address, price: i64, confidence: u64, publish_time: i64) -> Result<TransactionMetadata, String> {
+    pub fn post_price_at(
+        &mut self,
+        market: &Address,
+        price: i64,
+        confidence: u64,
+        publish_time: i64,
+    ) -> Result<TransactionMetadata, String> {
         let mut data = vec![POST_PRICE];
         data.extend_from_slice(&price.to_le_bytes());
         data.extend_from_slice(&confidence.to_le_bytes());
@@ -373,10 +474,19 @@ impl Env {
     pub fn post_price(&mut self, market: &Address, price: i64) {
         let now = self.now + 1;
         self.set_time(now);
-        self.post_price_at(market, price, 0, now).expect("PostPrice");
+        self.post_price_at(market, price, 0, now)
+            .expect("PostPrice");
     }
 
-    pub fn place_ix(owner: &Address, market: &Address, side: u8, kind: u8, stp: u8, price: i64, quantity: u64) -> Instruction {
+    pub fn place_ix(
+        owner: &Address,
+        market: &Address,
+        side: u8,
+        kind: u8,
+        stp: u8,
+        price: i64,
+        quantity: u64,
+    ) -> Instruction {
         let mut data = vec![PLACE_ORDER, side, kind, stp];
         data.extend_from_slice(&price.to_le_bytes());
         data.extend_from_slice(&quantity.to_le_bytes());
@@ -399,22 +509,53 @@ impl Env {
         ix(data, accounts)
     }
 
-    pub fn place(&mut self, owner: &Keypair, market: &Address, side: u8, kind: u8, price: i64, quantity: u64) -> Result<TransactionMetadata, String> {
+    pub fn place(
+        &mut self,
+        owner: &Keypair,
+        market: &Address,
+        side: u8,
+        kind: u8,
+        price: i64,
+        quantity: u64,
+    ) -> Result<TransactionMetadata, String> {
         self.place_stp(owner, market, side, kind, STP_ABORT, price, quantity)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn place_stp(&mut self, owner: &Keypair, market: &Address, side: u8, kind: u8, stp: u8, price: i64, quantity: u64) -> Result<TransactionMetadata, String> {
+    pub fn place_stp(
+        &mut self,
+        owner: &Keypair,
+        market: &Address,
+        side: u8,
+        kind: u8,
+        stp: u8,
+        price: i64,
+        quantity: u64,
+    ) -> Result<TransactionMetadata, String> {
         let instruction = Self::place_ix(&owner.pubkey(), market, side, kind, stp, price, quantity);
         self.send(instruction, &[owner])
     }
 
-    pub fn cancel(&mut self, owner: &Keypair, market: &Address, side: u8, sequence: u64, price: i64) -> Result<TransactionMetadata, String> {
+    pub fn cancel(
+        &mut self,
+        owner: &Keypair,
+        market: &Address,
+        side: u8,
+        sequence: u64,
+        price: i64,
+    ) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let mut data = vec![CANCEL_ORDER, side];
         data.extend_from_slice(&sequence.to_le_bytes());
         data.extend_from_slice(&price.to_le_bytes());
-        let mut accounts = vec![rs(key), r(exchange()), w(user(&key)), r(receipt(&key)), r(ticket(&key)), w(*market)];
+        let mut accounts = vec![
+            rs(key),
+            r(exchange()),
+            w(user(&key)),
+            r(receipt(&key)),
+            r(ticket(&key)),
+            w(*market),
+        ];
         for p in 0..BOOK_PAGES_PER_SIDE as u8 {
             accounts.push(w(page(market, side, p)));
         }
@@ -429,7 +570,12 @@ impl Env {
     }
 
     pub fn consume_all(&mut self) {
-        let live: Vec<Address> = self.markets.iter().filter(|m| self.exists(m)).copied().collect();
+        let live: Vec<Address> = self
+            .markets
+            .iter()
+            .filter(|m| self.exists(m))
+            .copied()
+            .collect();
         for market in live {
             loop {
                 let m = self.get::<Market>(&market);
@@ -443,11 +589,17 @@ impl Env {
 
     /// False once `CloseMarket` took the account.
     pub fn exists(&self, address: &Address) -> bool {
-        self.svm.get_account(address).is_some_and(|a| a.lamports > 0)
+        self.svm
+            .get_account(address)
+            .is_some_and(|a| a.lamports > 0)
     }
 
     fn market_metas(&self) -> Vec<AccountMeta> {
-        self.markets.iter().filter(|m| self.exists(m)).map(|m| w(*m)).collect()
+        self.markets
+            .iter()
+            .filter(|m| self.exists(m))
+            .map(|m| w(*m))
+            .collect()
     }
 
     pub fn begin_checkpoint(&mut self) -> Result<TransactionMetadata, String> {
@@ -459,8 +611,19 @@ impl Env {
 
     pub fn checkpoint_user(&mut self, owner: &Address) -> Result<TransactionMetadata, String> {
         let account = self.get::<UserAccount>(&user(owner));
-        let mut accounts = vec![w(checkpoint()), r(exchange()), r(board()), w(user(owner)), r(receipt(owner)), r(ticket(owner))];
-        for pos in account.positions.iter().filter(|p| p.market != NO_MARKET && self.exists(&market(p.market))) {
+        let mut accounts = vec![
+            w(checkpoint()),
+            r(exchange()),
+            r(board()),
+            w(user(owner)),
+            r(receipt(owner)),
+            r(ticket(owner)),
+        ];
+        for pos in account
+            .positions
+            .iter()
+            .filter(|p| p.market != NO_MARKET && self.exists(&market(p.market)))
+        {
             accounts.push(w(market(pos.market)));
         }
         self.send_admin(ix(vec![CHECKPOINT_USER], accounts))
@@ -486,7 +649,11 @@ impl Env {
         self.finish_checkpoint().expect("FinishCheckpoint");
     }
 
-    pub fn request_withdrawal(&mut self, owner: &Keypair, amount: u64) -> Result<TransactionMetadata, String> {
+    pub fn request_withdrawal(
+        &mut self,
+        owner: &Keypair,
+        amount: u64,
+    ) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let mut data = vec![REQUEST_WITHDRAWAL];
         data.extend_from_slice(&amount.to_le_bytes());
@@ -547,7 +714,14 @@ impl Env {
         self.send_admin(ix(vec![UPDATE_FUNDING], accounts))
     }
 
-    pub fn set_lp_config(&mut self, strategy: &Address, band_bps: u16, redeem_delay: i64, market: u16, cap: u64) -> Result<TransactionMetadata, String> {
+    pub fn set_lp_config(
+        &mut self,
+        strategy: &Address,
+        band_bps: u16,
+        redeem_delay: i64,
+        market: u16,
+        cap: u64,
+    ) -> Result<TransactionMetadata, String> {
         let mut data = vec![SET_LP_CONFIG];
         data.extend_from_slice(strategy.as_ref());
         data.extend_from_slice(&band_bps.to_le_bytes());
@@ -555,29 +729,68 @@ impl Env {
         data.extend_from_slice(&market.to_le_bytes());
         data.extend_from_slice(&cap.to_le_bytes());
         let a = self.admin.pubkey();
-        self.send_admin(ix(data, vec![ws(a), r(exchange()), w(lp_config()), r(SYSTEM)]))
+        self.send_admin(ix(
+            data,
+            vec![ws(a), r(exchange()), w(lp_config()), r(SYSTEM)],
+        ))
     }
 
-    pub fn lp_deposit(&mut self, owner: &Keypair, amount: u64) -> Result<TransactionMetadata, String> {
+    pub fn lp_deposit(
+        &mut self,
+        owner: &Keypair,
+        amount: u64,
+    ) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let mut data = vec![LP_DEPOSIT];
         data.extend_from_slice(&amount.to_le_bytes());
-        let accounts = vec![rs(key), r(exchange()), w(user(&key)), r(receipt(&key)), r(ticket(&key)), w(user(&lp_owner())), r(board()), w(checkpoint())];
+        let accounts = vec![
+            rs(key),
+            r(exchange()),
+            w(user(&key)),
+            r(receipt(&key)),
+            r(ticket(&key)),
+            w(user(&lp_owner())),
+            r(board()),
+            w(checkpoint()),
+        ];
         self.send(ix(data, accounts), &[owner])
     }
 
-    pub fn lp_request_redeem(&mut self, owner: &Keypair, shares: u64) -> Result<TransactionMetadata, String> {
+    pub fn lp_request_redeem(
+        &mut self,
+        owner: &Keypair,
+        shares: u64,
+    ) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let mut data = vec![LP_REQUEST_REDEEM];
         data.extend_from_slice(&shares.to_le_bytes());
-        self.send(ix(data, vec![rs(key), r(exchange()), w(user(&key)), r(receipt(&key)), r(ticket(&key))]), &[owner])
+        self.send(
+            ix(
+                data,
+                vec![
+                    rs(key),
+                    r(exchange()),
+                    w(user(&key)),
+                    r(receipt(&key)),
+                    r(ticket(&key)),
+                ],
+            ),
+            &[owner],
+        )
     }
 
     pub fn lp_redeem(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
         let key = owner.pubkey();
         let accounts = vec![
-            rs(key), r(exchange()), r(lp_config()), w(user(&key)), r(receipt(&key)), r(ticket(&key)),
-            w(user(&lp_owner())), r(board()), w(checkpoint()),
+            rs(key),
+            r(exchange()),
+            r(lp_config()),
+            w(user(&key)),
+            r(receipt(&key)),
+            r(ticket(&key)),
+            w(user(&lp_owner())),
+            r(board()),
+            w(checkpoint()),
         ];
         self.send(ix(vec![LP_REDEEM], accounts), &[owner])
     }
@@ -585,7 +798,17 @@ impl Env {
     /// `PlaceOrder` signed by `signer` for `owner`'s account, with an
     /// authority account appended.
     #[allow(clippy::too_many_arguments)]
-    pub fn place_for(&mut self, signer: &Keypair, owner: &Address, authority: Address, market: &Address, side: u8, kind: u8, price: i64, quantity: u64) -> Result<TransactionMetadata, String> {
+    pub fn place_for(
+        &mut self,
+        signer: &Keypair,
+        owner: &Address,
+        authority: Address,
+        market: &Address,
+        side: u8,
+        kind: u8,
+        price: i64,
+        quantity: u64,
+    ) -> Result<TransactionMetadata, String> {
         let mut instruction = Self::place_ix(owner, market, side, kind, STP_ABORT, price, quantity);
         instruction.accounts[0] = rs(signer.pubkey());
         instruction.accounts.push(r(authority));
@@ -593,11 +816,27 @@ impl Env {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn cancel_for(&mut self, signer: &Keypair, owner: &Address, authority: Address, market: &Address, side: u8, sequence: u64, price: i64) -> Result<TransactionMetadata, String> {
+    pub fn cancel_for(
+        &mut self,
+        signer: &Keypair,
+        owner: &Address,
+        authority: Address,
+        market: &Address,
+        side: u8,
+        sequence: u64,
+        price: i64,
+    ) -> Result<TransactionMetadata, String> {
         let mut data = vec![CANCEL_ORDER, side];
         data.extend_from_slice(&sequence.to_le_bytes());
         data.extend_from_slice(&price.to_le_bytes());
-        let mut accounts = vec![rs(signer.pubkey()), r(exchange()), w(user(owner)), r(receipt(owner)), r(ticket(owner)), w(*market)];
+        let mut accounts = vec![
+            rs(signer.pubkey()),
+            r(exchange()),
+            w(user(owner)),
+            r(receipt(owner)),
+            r(ticket(owner)),
+            w(*market),
+        ];
         for p in 0..BOOK_PAGES_PER_SIDE as u8 {
             accounts.push(w(page(market, side, p)));
         }
@@ -605,7 +844,12 @@ impl Env {
         self.send(ix(data, accounts), &[signer])
     }
 
-    pub fn liquidate_ix(liquidator: &Address, target: &Address, market: &Address, with_lp: bool) -> Instruction {
+    pub fn liquidate_ix(
+        liquidator: &Address,
+        target: &Address,
+        market: &Address,
+        with_lp: bool,
+    ) -> Instruction {
         let mut accounts = vec![
             rs(*liquidator),
             r(exchange()),
@@ -626,8 +870,17 @@ impl Env {
         ix(vec![LIQUIDATE], accounts)
     }
 
-    pub fn liquidate(&mut self, liquidator: &Keypair, target: &Address, market: &Address, with_lp: bool) -> Result<TransactionMetadata, String> {
-        self.send(Self::liquidate_ix(&liquidator.pubkey(), target, market, with_lp), &[liquidator])
+    pub fn liquidate(
+        &mut self,
+        liquidator: &Keypair,
+        target: &Address,
+        market: &Address,
+        with_lp: bool,
+    ) -> Result<TransactionMetadata, String> {
+        self.send(
+            Self::liquidate_ix(&liquidator.pubkey(), target, market, with_lp),
+            &[liquidator],
+        )
     }
 
     /// Posts `to` in steps of at most 0.5% a second.
@@ -636,28 +889,55 @@ impl Env {
         let mut price = self.get::<PriceBoard>(&board()).slots[index].price;
         while price != to {
             let step = price / 200;
-            price = if to > price { (price + step).min(to) } else { (price - step).max(to) };
+            price = if to > price {
+                (price + step).min(to)
+            } else {
+                (price - step).max(to)
+            };
             self.post_price(market, price);
         }
     }
 
-    pub fn open_session(&mut self, owner: &Keypair, key: &Address, expires_at: i64, actions: u8) -> Result<TransactionMetadata, String> {
+    pub fn open_session(
+        &mut self,
+        owner: &Keypair,
+        key: &Address,
+        expires_at: i64,
+        actions: u8,
+    ) -> Result<TransactionMetadata, String> {
         let o = owner.pubkey();
         let mut data = vec![OPEN_SESSION];
         data.extend_from_slice(key.as_ref());
         data.extend_from_slice(&expires_at.to_le_bytes());
         data.push(actions);
-        self.send(ix(data, vec![ws(o), w(session(&o, key)), r(SYSTEM)]), &[owner])
+        self.send(
+            ix(data, vec![ws(o), w(session(&o, key)), r(SYSTEM)]),
+            &[owner],
+        )
     }
 
-    pub fn close_session(&mut self, owner: &Keypair, key: &Address) -> Result<TransactionMetadata, String> {
+    pub fn close_session(
+        &mut self,
+        owner: &Keypair,
+        key: &Address,
+    ) -> Result<TransactionMetadata, String> {
         let o = owner.pubkey();
-        self.send(ix(vec![CLOSE_SESSION], vec![ws(o), w(session(&o, key))]), &[owner])
+        self.send(
+            ix(vec![CLOSE_SESSION], vec![ws(o), w(session(&o, key))]),
+            &[owner],
+        )
     }
 
     pub fn release_account(&mut self, owner: &Keypair) -> Result<TransactionMetadata, String> {
         let o = owner.pubkey();
-        let accounts = vec![rs(o), r(exchange()), w(user(&o)), r(receipt(&o)), w(ticket(&o)), w(checkpoint())];
+        let accounts = vec![
+            rs(o),
+            r(exchange()),
+            w(user(&o)),
+            r(receipt(&o)),
+            w(ticket(&o)),
+            w(checkpoint()),
+        ];
         self.send(ix(vec![RELEASE_ACCOUNT], accounts), &[owner])
     }
 
@@ -679,7 +959,14 @@ impl Env {
 
     pub fn close_books(&mut self, market: &Address) -> Result<TransactionMetadata, String> {
         let a = self.admin.pubkey();
-        let mut accounts = vec![ws(a), r(exchange()), w(*market), w(board()), w(checkpoint()), w(equinox_v2::magicblock::EPHEMERAL_VAULT_ID)];
+        let mut accounts = vec![
+            ws(a),
+            r(exchange()),
+            w(*market),
+            w(board()),
+            w(checkpoint()),
+            w(equinox_v2::magicblock::EPHEMERAL_VAULT_ID),
+        ];
         accounts.extend(Self::page_metas(market));
         accounts.push(w(ring(market)));
         self.send_admin(ix(vec![CLOSE_BOOKS], accounts))
@@ -687,7 +974,10 @@ impl Env {
 
     pub fn close_market(&mut self, market: &Address) -> Result<TransactionMetadata, String> {
         let a = self.admin.pubkey();
-        self.send_admin(ix(vec![CLOSE_MARKET], vec![ws(a), w(exchange()), w(*market)]))
+        self.send_admin(ix(
+            vec![CLOSE_MARKET],
+            vec![ws(a), w(exchange()), w(*market)],
+        ))
     }
 
     pub fn set_mode(&mut self, market: &Address, mode: u8) -> Result<TransactionMetadata, String> {
@@ -707,6 +997,11 @@ impl Env {
 
     pub fn position(&self, owner: &Address, market_index: u16) -> Position {
         let account = self.get::<UserAccount>(&user(owner));
-        account.positions.iter().copied().find(|p| p.market == market_index).unwrap_or(Position::EMPTY)
+        account
+            .positions
+            .iter()
+            .copied()
+            .find(|p| p.market == market_index)
+            .unwrap_or(Position::EMPTY)
     }
 }

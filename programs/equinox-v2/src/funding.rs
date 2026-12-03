@@ -26,7 +26,12 @@ pub const MAX_FUNDING_ELAPSED: i64 = 3600;
 /// Median of the book mid, the index and the last trade. One bad print in
 /// any of the three moves neither funding nor the liquidation trigger. A
 /// missing input falls back to the index.
-pub fn reference_price(index: i64, best_bid: Option<i64>, best_ask: Option<i64>, last_trade: i64) -> i64 {
+pub fn reference_price(
+    index: i64,
+    best_bid: Option<i64>,
+    best_ask: Option<i64>,
+    last_trade: i64,
+) -> i64 {
     let mid = match (best_bid, best_ask) {
         (Some(bid), Some(ask)) => ((i128::from(bid) + i128::from(ask)) / 2) as i64,
         (Some(one), None) | (None, Some(one)) => one,
@@ -57,7 +62,9 @@ pub fn index_step(index: i64, premium: i128, elapsed: i64) -> Result<i64, Error>
 pub fn best_prices(pages: &[AccountView]) -> Result<(Option<i64>, Option<i64>), ProgramError> {
     let (bids, asks) = pages.split_at(BOOK_PAGES_PER_SIDE);
     let bid = BookSide::new(bids)?.best()?.map(|(_, leaf)| leaf.price);
-    let ask = BookSide::new(&asks[..BOOK_PAGES_PER_SIDE])?.best()?.map(|(_, leaf)| leaf.price);
+    let ask = BookSide::new(&asks[..BOOK_PAGES_PER_SIDE])?
+        .best()?
+        .map(|(_, leaf)| leaf.price);
     Ok((bid, ask))
 }
 
@@ -87,9 +94,15 @@ pub fn update_funding(program_id: &Address, accounts: &[AccountView]) -> Program
     let fresh = slot.price > 0 && now <= slot.publish_time.saturating_add(risk::MAX_PRICE_AGE);
     if fresh && m.funding_updated_at != 0 {
         let (bid, ask) = best_prices(pages)?;
-        let premium = premium_bps(reference_price(slot.price, bid, ask, m.last_trade_price), slot.price);
+        let premium = premium_bps(
+            reference_price(slot.price, bid, ask, m.last_trade_price),
+            slot.price,
+        );
         let step = index_step(slot.price, premium, now - m.funding_updated_at)?;
-        m.funding_index = m.funding_index.checked_add(step).ok_or(Error::ArithmeticOverflow)?;
+        m.funding_index = m
+            .funding_index
+            .checked_add(step)
+            .ok_or(Error::ArithmeticOverflow)?;
         m.funding_premium_bps = premium as i64;
     }
     m.funding_updated_at = now;
@@ -129,6 +142,9 @@ mod tests {
         }
         assert_eq!(index as i128, 10_000 * FUNDING_SCALE);
         // A longer gap is cut to one hour; a negative premium moves it down.
-        assert_eq!(index_step(1_000_000, -100, 86_400).unwrap() as i128, -1_250 * FUNDING_SCALE);
+        assert_eq!(
+            index_step(1_000_000, -100, 86_400).unwrap() as i128,
+            -1_250 * FUNDING_SCALE
+        );
     }
 }

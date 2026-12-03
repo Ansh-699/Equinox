@@ -41,7 +41,10 @@ fn deposits_are_withdrawable_before_any_checkpoint() {
     let key = alice.pubkey();
     env.request_withdrawal(&alice, 300).unwrap();
     assert_eq!(env.collateral(&key), DEPOSIT as i64 - 300);
-    assert_eq!(env.get::<WithdrawTicket>(&ticket(&key)).requested_total, 300);
+    assert_eq!(
+        env.get::<WithdrawTicket>(&ticket(&key)).requested_total,
+        300
+    );
     as_l1_copies(&mut env, &key);
     let meta = env.pay_withdrawal(&key).unwrap();
     println!("CU pay_withdrawal: {}", meta.compute_units_consumed);
@@ -57,7 +60,10 @@ fn deposits_are_withdrawable_before_any_checkpoint() {
 fn requests_wait_while_a_checkpoint_runs() {
     let (mut env, _m, alice, _bob) = setup();
     env.begin_checkpoint().unwrap();
-    assert_err(env.request_withdrawal(&alice, 1), Error::CheckpointInProgress);
+    assert_err(
+        env.request_withdrawal(&alice, 1),
+        Error::CheckpointInProgress,
+    );
     env.finish_checkpoint().unwrap();
     env.request_withdrawal(&alice, 1).unwrap();
 }
@@ -69,7 +75,10 @@ fn request_checks_cross_margin_health() {
     env.place(&bob, &m, BID, IOC, PX, 1_000).unwrap();
     // Bob: 1000 - 1.0 fee, 1000 lots need 100.0.
     let free = env.collateral(&bob.pubkey()) - 100_000_000;
-    assert_err(env.request_withdrawal(&bob, free as u64 + 1), Error::InsufficientCollateral);
+    assert_err(
+        env.request_withdrawal(&bob, free as u64 + 1),
+        Error::InsufficientCollateral,
+    );
     env.request_withdrawal(&bob, free as u64).unwrap();
     // A stale price blocks withdrawals for holders.
     env.set_time(env.now + 11);
@@ -95,7 +104,11 @@ fn payout_is_capped_by_the_last_checkpoint_then_completes_after_the_next() {
     env.request_withdrawal(&bob, all).unwrap();
     as_l1_copies(&mut env, &key);
     env.pay_withdrawal(&key).unwrap();
-    assert_eq!(env.token_balance(&env.ata(&key)), limit, "only what the checkpoint vouched for");
+    assert_eq!(
+        env.token_balance(&env.ata(&key)),
+        limit,
+        "only what the checkpoint vouched for"
+    );
     restore_program_owner(&mut env, &key);
 
     env.checkpoint();
@@ -145,7 +158,10 @@ fn a_reset_re_debits_withdrawals_so_nothing_is_paid_twice() {
     env.set_data(user(&key), l1_user);
     assert_eq!(env.collateral(&key), collateral);
     let free = collateral - 1_000_000 - 500_000_000;
-    assert_err(env.request_withdrawal(&bob, free as u64 + 1), Error::InsufficientCollateral);
+    assert_err(
+        env.request_withdrawal(&bob, free as u64 + 1),
+        Error::InsufficientCollateral,
+    );
     env.request_withdrawal(&bob, free as u64).unwrap();
     assert_eq!(env.collateral(&key), collateral - 500_000_000 - free);
     as_l1_copies(&mut env, &key);
@@ -160,10 +176,18 @@ fn payout_only_to_the_owners_canonical_token_account_and_not_when_paused() {
     env.request_withdrawal(&alice, 100).unwrap();
     let wrong = env.pay_ix(&key, env.ata(&bob.pubkey()));
     assert_err(env.send_admin(wrong), Error::InvalidAccount);
-    env.send_admin(ix(vec![SET_PAUSE, PAUSE_WITHDRAWALS], vec![rs(env.admin.pubkey()), w(exchange())])).unwrap();
+    env.send_admin(ix(
+        vec![SET_PAUSE, PAUSE_WITHDRAWALS],
+        vec![rs(env.admin.pubkey()), w(exchange())],
+    ))
+    .unwrap();
     assert_err(env.pay_withdrawal(&key), Error::Paused);
     assert_err(env.request_withdrawal(&alice, 1), Error::Paused);
-    env.send_admin(ix(vec![SET_PAUSE, 0], vec![rs(env.admin.pubkey()), w(exchange())])).unwrap();
+    env.send_admin(ix(
+        vec![SET_PAUSE, 0],
+        vec![rs(env.admin.pubkey()), w(exchange())],
+    ))
+    .unwrap();
     env.pay_withdrawal(&key).unwrap();
     assert_eq!(env.token_balance(&env.ata(&key)), 100);
 }
@@ -212,11 +236,19 @@ fn a_reset_cannot_pay_out_profit_it_reverted() {
     env.set_data(m, l1_market);
     env.set_data(board(), l1_board);
     let admin = env.admin.pubkey();
-    env.send_admin(ix(vec![REINIT_BOOK], vec![rs(admin), r(exchange()), w(m), w(board())])).unwrap();
+    env.send_admin(ix(
+        vec![REINIT_BOOK],
+        vec![rs(admin), r(exchange()), w(m), w(board())],
+    ))
+    .unwrap();
     env.create_books(&m);
     env.post_price(&m, PX);
     env.checkpoint();
     as_l1_copies(&mut env, &key);
     env.pay_withdrawal(&key).unwrap();
-    assert_eq!(env.token_balance(&env.ata(&key)), entitled, "never more than the checkpoint vouched for");
+    assert_eq!(
+        env.token_balance(&env.ata(&key)),
+        entitled,
+        "never more than the checkpoint vouched for"
+    );
 }

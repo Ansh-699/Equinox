@@ -62,8 +62,17 @@ fn an_account_with_collateral_or_a_position_does_not_close() {
     // Only the owner can release.
     let bob = env.trader(0);
     let b = bob.pubkey();
-    let accounts = vec![rs(b), r(exchange()), w(user(&alice.pubkey())), r(receipt(&alice.pubkey())), w(ticket(&alice.pubkey())), w(checkpoint())];
-    assert!(env.send(ix(vec![RELEASE_ACCOUNT], accounts), &[&bob]).is_err());
+    let accounts = vec![
+        rs(b),
+        r(exchange()),
+        w(user(&alice.pubkey())),
+        r(receipt(&alice.pubkey())),
+        w(ticket(&alice.pubkey())),
+        w(checkpoint()),
+    ];
+    assert!(env
+        .send(ix(vec![RELEASE_ACCOUNT], accounts), &[&bob])
+        .is_err());
 }
 
 /// Alice and Bob trade one lot and trade it back: flat, but dirty until
@@ -140,10 +149,16 @@ fn closing_a_market_refunds_its_books_and_checkpoints_skip_it() {
     let state = env.get::<Market>(&m);
     assert_eq!(state.mode, MODE_CLOSING);
     // The epoch moved, so Alice's resting bid no longer holds margin.
-    assert_eq!(env.get::<PriceBoard>(&board()).slots[0].book_epoch, state.book_epoch);
+    assert_eq!(
+        env.get::<PriceBoard>(&board()).slots[0].book_epoch,
+        state.book_epoch
+    );
     // A closing market cannot be reopened or given new books.
     assert_err(env.set_mode(&m, MODE_ACTIVE), Error::MarketHalted);
-    assert_err(env.create_book_account(&m, 0, BID, 0, page(&m, BID, 0)), Error::MarketHalted);
+    assert_err(
+        env.create_book_account(&m, 0, BID, 0, page(&m, BID, 0)),
+        Error::MarketHalted,
+    );
 
     let before = rent(&env, &admin);
     let market_rent = rent(&env, &m);
@@ -192,12 +207,28 @@ fn only_the_admin_closes_books_and_markets() {
     env.set_mode(&m, MODE_HALTED).unwrap();
     env.checkpoint();
     let a = alice.pubkey();
-    let mut accounts = vec![ws(a), r(exchange()), w(m), w(board()), w(checkpoint()), w(equinox_v2::magicblock::EPHEMERAL_VAULT_ID)];
+    let mut accounts = vec![
+        ws(a),
+        r(exchange()),
+        w(m),
+        w(board()),
+        w(checkpoint()),
+        w(equinox_v2::magicblock::EPHEMERAL_VAULT_ID),
+    ];
     accounts.extend(Env::page_metas(&m));
     accounts.push(w(ring(&m)));
-    assert_err(env.send(ix(vec![CLOSE_BOOKS], accounts), &[&alice]), Error::Unauthorized);
+    assert_err(
+        env.send(ix(vec![CLOSE_BOOKS], accounts), &[&alice]),
+        Error::Unauthorized,
+    );
     env.close_books(&m).unwrap();
-    assert_err(env.send(ix(vec![CLOSE_MARKET], vec![ws(a), w(exchange()), w(m)]), &[&alice]), Error::Unauthorized);
+    assert_err(
+        env.send(
+            ix(vec![CLOSE_MARKET], vec![ws(a), w(exchange()), w(m)]),
+            &[&alice],
+        ),
+        Error::Unauthorized,
+    );
 }
 
 #[test]
@@ -217,11 +248,20 @@ fn the_undelegate_callback_needs_the_delegation_programs_buffer_signature() {
     // A forged buffer the caller can sign for is not the delegation PDA.
     let forged = Keypair::new();
     let accounts = vec![w(target), rs(forged.pubkey()), ws(a), r(SYSTEM)];
-    assert_err(env.send(ix(data.clone(), accounts), &[&alice, &forged]), Error::MagicBlockInvalidAccount);
+    assert_err(
+        env.send(ix(data.clone(), accounts), &[&alice, &forged]),
+        Error::MagicBlockInvalidAccount,
+    );
     // The real buffer address without its signature fails too.
-    let (buffer, _) = Address::find_program_address(&[b"undelegate-buffer", target.as_ref()], &DELEGATION_PROGRAM_ID);
+    let (buffer, _) = Address::find_program_address(
+        &[b"undelegate-buffer", target.as_ref()],
+        &DELEGATION_PROGRAM_ID,
+    );
     let accounts = vec![w(target), r(buffer), ws(a), r(SYSTEM)];
-    assert_err(env.send(ix(data, accounts), &[&alice]), Error::MagicBlockInvalidAccount);
+    assert_err(
+        env.send(ix(data, accounts), &[&alice]),
+        Error::MagicBlockInvalidAccount,
+    );
 }
 
 #[test]
@@ -231,6 +271,19 @@ fn uncredited_deposits_go_only_to_the_owners_token_account() {
     let bob = env.trader(0);
     let (a, b) = (alice.pubkey(), bob.pubkey());
     env.deposit(&alice, 300).unwrap();
-    let accounts = vec![ws(a), r(exchange()), w(receipt(&a)), w(user(&a)), w(ticket(&a)), w(vault()), r(vault_authority()), w(env.ata(&b)), r(spl_token_interface::ID)];
-    assert_err(env.send(ix(vec![CLOSE_ACCOUNT], accounts), &[&alice]), Error::InvalidAccount);
+    let accounts = vec![
+        ws(a),
+        r(exchange()),
+        w(receipt(&a)),
+        w(user(&a)),
+        w(ticket(&a)),
+        w(vault()),
+        r(vault_authority()),
+        w(env.ata(&b)),
+        r(spl_token_interface::ID),
+    ];
+    assert_err(
+        env.send(ix(vec![CLOSE_ACCOUNT], accounts), &[&alice]),
+        Error::InvalidAccount,
+    );
 }

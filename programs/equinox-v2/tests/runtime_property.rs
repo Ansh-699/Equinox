@@ -62,7 +62,10 @@ impl World {
         for m in env.markets.clone() {
             env.post_price(&m, PX);
         }
-        let l1_users = traders.iter().map(|t| env.data(&user(&t.pubkey()))).collect();
+        let l1_users = traders
+            .iter()
+            .map(|t| env.data(&user(&t.pubkey())))
+            .collect();
         let l1_markets = env.markets.iter().map(|m| env.data(m)).collect();
         let world = Self {
             l1_checkpoint: env.data(&checkpoint()),
@@ -121,7 +124,9 @@ impl World {
         for a in [user(&key), ticket(&key), checkpoint()] {
             self.env.set_owner(a, DELEGATION_PROGRAM_ID);
         }
-        self.env.pay_withdrawal(&key).expect("PayWithdrawal from L1 copies");
+        self.env
+            .pay_withdrawal(&key)
+            .expect("PayWithdrawal from L1 copies");
         for a in [user(&key), ticket(&key), checkpoint()] {
             self.env.set_owner(a, ID);
         }
@@ -131,14 +136,26 @@ impl World {
 
     fn reset(&mut self) {
         for (i, t) in self.traders.iter().enumerate() {
-            self.env.set_data(user(&t.pubkey()), self.l1_users[i].clone());
+            self.env
+                .set_data(user(&t.pubkey()), self.l1_users[i].clone());
         }
         self.env.set_data(checkpoint(), self.l1_checkpoint.clone());
         self.env.set_data(board(), self.l1_board.clone());
         let admin = self.env.admin.pubkey();
-        for (m, data) in self.env.markets.clone().into_iter().zip(self.l1_markets.clone()) {
+        for (m, data) in self
+            .env
+            .markets
+            .clone()
+            .into_iter()
+            .zip(self.l1_markets.clone())
+        {
             self.env.set_data(m, data);
-            self.env.send_admin(ix(vec![REINIT_BOOK], vec![rs(admin), r(exchange()), w(m), w(board())])).unwrap();
+            self.env
+                .send_admin(ix(
+                    vec![REINIT_BOOK],
+                    vec![rs(admin), r(exchange()), w(m), w(board())],
+                ))
+                .unwrap();
             self.env.create_books(&m);
         }
         self.tick();
@@ -153,17 +170,27 @@ impl World {
             let u = self.env.get::<UserAccount>(&user(&key));
             let rc = self.env.get::<Receipt>(&receipt(&key));
             let tk = self.env.get::<WithdrawTicket>(&ticket(&key));
-            assert!(rc.paid_total <= tk.requested_total, "step {step}: paid more than requested");
-            let mut equity = u.collateral as i128 + (rc.deposited_total - u.credited_deposits) as i128
+            assert!(
+                rc.paid_total <= tk.requested_total,
+                "step {step}: paid more than requested"
+            );
+            let mut equity = u.collateral as i128
+                + (rc.deposited_total - u.credited_deposits) as i128
                 - (tk.requested_total - u.withdraw_debited_total) as i128;
             for p in u.positions.iter().filter(|p| p.market != NO_MARKET) {
-                equity += p.base as i128 * board_state.slots[p.market as usize].price as i128 - p.entry as i128;
+                equity += p.base as i128 * board_state.slots[p.market as usize].price as i128
+                    - p.entry as i128;
             }
             let claim = (tk.requested_total - rc.paid_total) as i128 + equity;
             assert!(claim >= 0, "step {step}: a claim went negative ({claim})");
             total += claim;
         }
-        let fees: i128 = self.env.markets.iter().map(|m| self.env.get::<Market>(m).fees_accrued as i128).sum();
+        let fees: i128 = self
+            .env
+            .markets
+            .iter()
+            .map(|m| self.env.get::<Market>(m).fees_accrued as i128)
+            .sum();
         let vault_balance = self.env.token_balance(&vault()) as i128;
         assert_eq!(vault_balance, total + fees, "step {step}: conservation");
     }
@@ -191,7 +218,11 @@ fn run(seed: u64) -> [usize; 9] {
                 let kind = if rng.below(3) == 0 { IOC } else { LIMIT };
                 let price = world.price[mi] + (rng.below(11) as i64 - 5) * 100;
                 let quantity = 1 + rng.below(300);
-                if world.env.place(&trader, &m, side, kind, price, quantity).is_ok() {
+                if world
+                    .env
+                    .place(&trader, &m, side, kind, price, quantity)
+                    .is_ok()
+                {
                     counts[1] += 1;
                 }
                 1
@@ -241,7 +272,11 @@ fn run(seed: u64) -> [usize; 9] {
         world.pay(i);
     }
     world.check(STEPS);
-    counts[8] = world.traders.iter().map(|t| world.env.get::<Receipt>(&receipt(&t.pubkey())).paid_total as usize).sum();
+    counts[8] = world
+        .traders
+        .iter()
+        .map(|t| world.env.get::<Receipt>(&receipt(&t.pubkey())).paid_total as usize)
+        .sum();
     counts
 }
 
@@ -253,6 +288,9 @@ fn vault_covers_every_claim_across_random_histories() {
             "seed {seed}: deposits {} orders {} consumes {} price moves {} checkpoints {} withdraw requests {} pays {} resets {} total paid {}",
             counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]
         );
-        assert!(counts[1] > 20 && counts[4] > 5 && counts[7] > 0, "the walk exercised the paths: {counts:?}");
+        assert!(
+            counts[1] > 20 && counts[4] > 5 && counts[7] > 0,
+            "the walk exercised the paths: {counts:?}"
+        );
     }
 }

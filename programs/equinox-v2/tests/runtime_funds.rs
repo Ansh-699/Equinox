@@ -14,10 +14,20 @@ fn only_the_admin_opens_funds_and_nobody_can_withdraw_from_them() {
     let open = |kind: u8| {
         ix(
             vec![OPEN_FUND, kind],
-            vec![ws(key), r(exchange()), w(receipt(&owner)), w(user(&owner)), w(ticket(&owner)), r(SYSTEM)],
+            vec![
+                ws(key),
+                r(exchange()),
+                w(receipt(&owner)),
+                w(user(&owner)),
+                w(ticket(&owner)),
+                r(SYSTEM),
+            ],
         )
     };
-    assert_err(env.send(open(FUND_INSURANCE), &[&outsider]), Error::Unauthorized);
+    assert_err(
+        env.send(open(FUND_INSURANCE), &[&outsider]),
+        Error::Unauthorized,
+    );
     let a = env.admin.pubkey();
     let mut bad_kind = open(FUND_INSURANCE);
     bad_kind.data[1] = 2;
@@ -35,5 +45,8 @@ fn only_the_admin_opens_funds_and_nobody_can_withdraw_from_them() {
         // ever authorise a withdrawal from it.
         assert!(!fund.is_on_curve());
     }
-    assert!(env.open_fund_again(FUND_INSURANCE).is_err(), "a fund opens once");
+    assert!(
+        env.open_fund_again(FUND_INSURANCE).is_err(),
+        "a fund opens once"
+    );
 }

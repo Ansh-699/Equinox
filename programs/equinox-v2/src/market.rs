@@ -63,12 +63,18 @@ pub fn sync_slot(market: &Market, slot: &mut PriceSlot) {
     slot.funding_index = market.funding_index;
 }
 
-pub fn load_market_mut<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a mut Market, ProgramError> {
+pub fn load_market_mut<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a mut Market, ProgramError> {
     let index = cast::<Market>(bytes(view))?.index.to_le_bytes();
     load_mut::<Market, 2>(view, &[MARKET_SEED, &index], program_id)
 }
 
-pub fn load_market<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a Market, ProgramError> {
+pub fn load_market<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a Market, ProgramError> {
     let index = cast::<Market>(bytes(view))?.index.to_le_bytes();
     load::<Market, 2>(view, &[MARKET_SEED, &index], program_id, false)
 }
@@ -77,7 +83,11 @@ pub fn load_market<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'
 /// system_program]`, then in rollup mode one delegation tail. Data
 /// `tick_size u64, lot_size u64, initial_margin_bps u16,
 /// maintenance_margin_bps u16, max_leverage u16, max_open_interest u64`.
-pub fn list_market(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+pub fn list_market(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
     let [admin, exchange, market, system, tails @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -103,20 +113,44 @@ pub fn list_market(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let b = [bump];
     let seeds = crate::seeds!(MARKET_SEED, &index_seed, &b);
     let signer = Signer::from(&seeds);
-    create_pda(admin, market, Market::LEN, program_id, core::slice::from_ref(&signer))?;
+    create_pda(
+        admin,
+        market,
+        Market::LEN,
+        program_id,
+        core::slice::from_ref(&signer),
+    )?;
     let m = init_header::<Market>(bytes_mut(market), bump)?;
     m.index = index;
     m.tick_size = tick_size;
     m.lot_size = lot_size;
     params.apply(m);
-    m.book_kind = if state.rollup() { BOOK_EPHEMERAL } else { BOOK_PROGRAM_OWNED };
+    m.book_kind = if state.rollup() {
+        BOOK_EPHEMERAL
+    } else {
+        BOOK_PROGRAM_OWNED
+    };
     state.market_count += 1;
 
     if state.rollup() {
-        Transfer { from: admin, to: market, lamports: BOOK_SPONSOR_LAMPORTS }.invoke()?;
+        Transfer {
+            from: admin,
+            to: market,
+            lamports: BOOK_SPONSOR_LAMPORTS,
+        }
+        .invoke()?;
         let validator = Address::new_from_array(state.validator);
         let tail = DelegationTail::parse(tails)?;
-        magicblock::delegate(program_id, market, &[MARKET_SEED, &index_seed], &signer, admin, system, &tail, &validator)?;
+        magicblock::delegate(
+            program_id,
+            market,
+            &[MARKET_SEED, &index_seed],
+            &signer,
+            admin,
+            system,
+            &tail,
+            &validator,
+        )?;
     }
     Ok(())
 }
@@ -124,7 +158,11 @@ pub fn list_market(program_id: &Address, accounts: &[AccountView], data: &mut Re
 /// 7 `SetMarket` (rollup, admin): `[admin (s), exchange, market (w),
 /// price_board (w)]`, data `mode u8`, then the risk parameters as in
 /// `ListMarket`.
-pub fn set_market(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+pub fn set_market(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
     let [admin, exchange, market, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -156,8 +194,13 @@ pub fn set_market(program_id: &Address, accounts: &[AccountView], data: &mut Rea
 /// or re-initialises one left from an older epoch. In rollup mode the
 /// account is a MagicBlock ephemeral account sponsored by the market;
 /// otherwise an ordinary program account paid by `payer`.
-pub fn create_book(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [payer, exchange, market, target, _system, magic_vault, _magic_program, ..] = accounts else {
+pub fn create_book(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [payer, exchange, market, target, _system, magic_vault, _magic_program, ..] = accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let kind = data.u8()?;
@@ -171,7 +214,10 @@ pub fn create_book(program_id: &Address, accounts: &[AccountView], data: &mut Re
     let market_key = *market.address();
     let (address, bump) = match kind {
         KIND_PAGE if side <= book::ASK && (page as usize) < BOOK_PAGES_PER_SIDE => {
-            Address::find_program_address(&[BOOK_SEED, market_key.as_ref(), &[side], &[page]], program_id)
+            Address::find_program_address(
+                &[BOOK_SEED, market_key.as_ref(), &[side], &[page]],
+                program_id,
+            )
         }
         KIND_RING => Address::find_program_address(&[RING_SEED, market_key.as_ref()], program_id),
         _ => return Err(Error::InvalidInstruction.into()),
@@ -179,11 +225,19 @@ pub fn create_book(program_id: &Address, accounts: &[AccountView], data: &mut Re
     if *target.address() != address || !target.is_writable() {
         return Err(Error::InvalidAccount.into());
     }
-    let len = if kind == KIND_PAGE { BookPageHeader::LEN } else { FillRingHeader::LEN };
+    let len = if kind == KIND_PAGE {
+        BookPageHeader::LEN
+    } else {
+        FillRingHeader::LEN
+    };
     if target.owned_by(program_id) {
         // Re-initialise only an account left from an older epoch.
         let current = bytes(target);
-        let epoch = u32::from_le_bytes(current[12..16].try_into().map_err(|_| Error::InvalidAccount)?);
+        let epoch = u32::from_le_bytes(
+            current[12..16]
+                .try_into()
+                .map_err(|_| Error::InvalidAccount)?,
+        );
         if current.len() != len || epoch >= m.book_epoch && current[0..8] != [0; 8] {
             return Err(Error::AlreadyInitialized.into());
         }
@@ -191,12 +245,22 @@ pub fn create_book(program_id: &Address, accounts: &[AccountView], data: &mut Re
         let (side_seed, page_seed, b) = ([side], [page], [bump]);
         let page_seeds = crate::seeds!(BOOK_SEED, market_key.as_ref(), &side_seed, &page_seed, &b);
         let ring_seeds = crate::seeds!(RING_SEED, market_key.as_ref(), &b);
-        let target_signer = if kind == KIND_PAGE { Signer::from(&page_seeds) } else { Signer::from(&ring_seeds) };
+        let target_signer = if kind == KIND_PAGE {
+            Signer::from(&page_seeds)
+        } else {
+            Signer::from(&ring_seeds)
+        };
         if m.book_kind == BOOK_EPHEMERAL {
             let index = m.index.to_le_bytes();
             let mb = [m.bump];
             let market_seeds = crate::seeds!(MARKET_SEED, &index, &mb);
-            magicblock::create_ephemeral(market, target, magic_vault, len as u32, &[Signer::from(&market_seeds), target_signer])?;
+            magicblock::create_ephemeral(
+                market,
+                target,
+                magic_vault,
+                len as u32,
+                &[Signer::from(&market_seeds), target_signer],
+            )?;
         } else {
             if !payer.is_signer() {
                 return Err(ProgramError::MissingRequiredSignature);
@@ -242,7 +306,10 @@ pub fn reinit_book(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
     // The clock keeps epochs from repeating when a rollup reset rolls the
     // market back to an older epoch while pages or reservations made under
     // a later one survive.
-    let next = m.book_epoch.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+    let next = m
+        .book_epoch
+        .checked_add(1)
+        .ok_or(Error::ArithmeticOverflow)?;
     m.book_epoch = next.max(u32::try_from(now()?).map_err(|_| Error::ArithmeticOverflow)?);
     sync_slot(m, &mut board.slots[m.index as usize]);
     Ok(())
@@ -271,18 +338,34 @@ pub fn load_ring<'a>(
 }
 
 /// Validates both sides' pages: `pages[..P]` bids, `pages[P..]` asks.
-pub fn check_pages(pages: &[AccountView], program_id: &Address, market_key: &Address, market: &Market) -> ProgramResult {
+pub fn check_pages(
+    pages: &[AccountView],
+    program_id: &Address,
+    market_key: &Address,
+    market: &Market,
+) -> ProgramResult {
     if pages.len() < 2 * BOOK_PAGES_PER_SIDE {
         return Err(ProgramError::NotEnoughAccountKeys);
     }
     for (i, page) in pages[..2 * BOOK_PAGES_PER_SIDE].iter().enumerate() {
         let side = (i / BOOK_PAGES_PER_SIDE) as u8;
-        check_page(page, program_id, market_key, side, (i % BOOK_PAGES_PER_SIDE) as u8, market.book_epoch)?;
+        check_page(
+            page,
+            program_id,
+            market_key,
+            side,
+            (i % BOOK_PAGES_PER_SIDE) as u8,
+            market.book_epoch,
+        )?;
     }
     Ok(())
 }
 
 pub fn event_slot(ring: &mut FillRingHeader, sequence: u64) -> *mut FillEvent {
     let index = (sequence % RING_CAPACITY as u64) as usize;
-    unsafe { (ring as *mut FillRingHeader as *mut u8).add(RING_HEADER_SIZE + index * core::mem::size_of::<FillEvent>()) as *mut FillEvent }
+    unsafe {
+        (ring as *mut FillRingHeader as *mut u8)
+            .add(RING_HEADER_SIZE + index * core::mem::size_of::<FillEvent>())
+            as *mut FillEvent
+    }
 }

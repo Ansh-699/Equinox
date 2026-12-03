@@ -8,16 +8,12 @@
 
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 
-use crate::{
-    custody,
-    error::Error,
-    magicblock::Commit,
-    market::load_market_mut,
-    risk,
-    state::*,
-};
+use crate::{custody, error::Error, magicblock::Commit, market::load_market_mut, risk, state::*};
 
-pub fn load_checkpoint_mut<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a mut Checkpoint, ProgramError> {
+pub fn load_checkpoint_mut<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a mut Checkpoint, ProgramError> {
     load_mut::<Checkpoint, 1>(view, &[CHECKPOINT_SEED], program_id)
 }
 
@@ -31,7 +27,10 @@ pub fn mark_user_dirty(user: &mut UserAccount, ckpt: &mut Checkpoint) -> Result<
     }
     if user.flags & USER_DIRTY == 0 {
         user.flags |= USER_DIRTY;
-        ckpt.dirty_users = ckpt.dirty_users.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+        ckpt.dirty_users = ckpt
+            .dirty_users
+            .checked_add(1)
+            .ok_or(Error::ArithmeticOverflow)?;
     }
     Ok(())
 }
@@ -47,7 +46,10 @@ fn for_each_market(
     let mut views = markets.iter();
     let mut used = 0;
     for index in (0..state.market_count).filter(|&i| !state.is_closed(i)) {
-        let m = load_market_mut(views.next().ok_or(ProgramError::NotEnoughAccountKeys)?, program_id)?;
+        let m = load_market_mut(
+            views.next().ok_or(ProgramError::NotEnoughAccountKeys)?,
+            program_id,
+        )?;
         if m.index != index {
             return Err(Error::InvalidAccount.into());
         }
@@ -111,33 +113,55 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
     let account = custody::load_user(program_id, &owner, user, receipt, ticket)?;
     // A slot of a closed market may hold margin its voided orders reserved
     // at the last checkpoint: dropping it raises the withdrawal limit.
-    let stale = account.positions.iter().any(|p| p.market != NO_MARKET && state.is_closed(p.market));
+    let stale = account
+        .positions
+        .iter()
+        .any(|p| p.market != NO_MARKET && state.is_closed(p.market));
     if account.ckpt_id == ckpt.pending_id || !(account.needs_checkpoint() || stale) {
         return Err(Error::NothingToCheckpoint.into());
     }
     if account.flags & USER_DIRTY != 0 {
         account.flags &= !USER_DIRTY;
-        ckpt.dirty_users = ckpt.dirty_users.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
-        ckpt.dirty_remaining = ckpt.dirty_remaining.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
+        ckpt.dirty_users = ckpt
+            .dirty_users
+            .checked_sub(1)
+            .ok_or(Error::CheckpointIncomplete)?;
+        ckpt.dirty_remaining = ckpt
+            .dirty_remaining
+            .checked_sub(1)
+            .ok_or(Error::CheckpointIncomplete)?;
     }
     let mut markets = rest.iter();
-    for pos in account.positions.iter_mut().filter(|p| p.market != NO_MARKET) {
+    for pos in account
+        .positions
+        .iter_mut()
+        .filter(|p| p.market != NO_MARKET)
+    {
         if state.is_closed(pos.market) {
             // Closing needed zero open interest and a clean checkpoint, so
             // only voided reservations can be left here.
             *pos = Position::EMPTY;
             continue;
         }
-        let m = load_market_mut(markets.next().ok_or(ProgramError::NotEnoughAccountKeys)?, program_id)?;
+        let m = load_market_mut(
+            markets.next().ok_or(ProgramError::NotEnoughAccountKeys)?,
+            program_id,
+        )?;
         if m.index != pos.market {
             return Err(Error::InvalidAccount.into());
         }
         if pos.needs_checkpoint() && pos.ckpt_seen != ckpt.pending_id {
-            m.ckpt_remaining = m.ckpt_remaining.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
+            m.ckpt_remaining = m
+                .ckpt_remaining
+                .checked_sub(1)
+                .ok_or(Error::CheckpointIncomplete)?;
             pos.ckpt_seen = ckpt.pending_id;
             pos.flags &= !POSITION_DIRTY;
             if !pos.needs_checkpoint() {
-                m.needs_count = m.needs_count.checked_sub(1).ok_or(Error::CheckpointIncomplete)?;
+                m.needs_count = m
+                    .needs_count
+                    .checked_sub(1)
+                    .ok_or(Error::CheckpointIncomplete)?;
             }
         }
         if pos.base == 0 && pos.open_orders == 0 && pos.reserved_margin == 0 && !pos.is_dirty() {

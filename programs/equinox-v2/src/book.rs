@@ -17,8 +17,8 @@ use pinocchio::{error::ProgramError, AccountView, Address};
 use crate::{
     error::Error,
     state::{
-        bytes, cast, check_pda, BookPageHeader, Layout, BOOK_NODES_PER_PAGE,
-        BOOK_PAGES_PER_SIDE, BOOK_PAGE_HEADER_SIZE, BOOK_SEED, BOOK_SLOTS_PER_SIDE, NODE_SIZE,
+        bytes, cast, check_pda, BookPageHeader, Layout, BOOK_NODES_PER_PAGE, BOOK_PAGES_PER_SIDE,
+        BOOK_PAGE_HEADER_SIZE, BOOK_SEED, BOOK_SLOTS_PER_SIDE, NODE_SIZE,
     },
 };
 
@@ -72,7 +72,11 @@ impl Leaf {
 }
 
 pub fn order_key(side: u8, price: i64, sequence: u64) -> u128 {
-    let normalized = if side == BID { u64::MAX - price as u64 } else { price as u64 };
+    let normalized = if side == BID {
+        u64::MAX - price as u64
+    } else {
+        price as u64
+    };
     (u128::from(normalized) << 64) | u128::from(sequence)
 }
 
@@ -98,10 +102,18 @@ pub fn check_page(
         return Err(Error::BookNotReady.into());
     }
     let header = cast::<BookPageHeader>(bytes(view)).map_err(|_| Error::BookNotReady)?;
-    if header.side != side || header.page != page || header.market != market.to_bytes() || header.epoch != epoch {
+    if header.side != side
+        || header.page != page
+        || header.market != market.to_bytes()
+        || header.epoch != epoch
+    {
         return Err(Error::BookNotReady.into());
     }
-    check_pda(view, &[BOOK_SEED, market.as_ref(), &[side], &[page]], program_id)
+    check_pda(
+        view,
+        &[BOOK_SEED, market.as_ref(), &[side], &[page]],
+        program_id,
+    )
 }
 
 pub struct BookSide<'a> {
@@ -129,7 +141,9 @@ impl<'a> BookSide<'a> {
         }
         let page = handle as usize / BOOK_NODES_PER_PAGE;
         let slot = handle as usize % BOOK_NODES_PER_PAGE;
-        Ok(unsafe { (self.pages[page].data_ptr() as *mut u8).add(BOOK_PAGE_HEADER_SIZE + slot * NODE_SIZE) })
+        Ok(unsafe {
+            (self.pages[page].data_ptr() as *mut u8).add(BOOK_PAGE_HEADER_SIZE + slot * NODE_SIZE)
+        })
     }
 
     fn tag(&self, handle: u32) -> Result<u8, Error> {
@@ -237,7 +251,10 @@ impl<'a> BookSide<'a> {
                 TAG_LEAF => (self.leaf(current)?.key(), 128),
                 TAG_INNER => {
                     let inner = self.inner(current)?;
-                    ((u128::from(inner.key_hi) << 64) | u128::from(inner.key_lo), inner.prefix_len)
+                    (
+                        (u128::from(inner.key_hi) << 64) | u128::from(inner.key_lo),
+                        inner.prefix_len,
+                    )
                 }
                 _ => return Err(Error::BookCorrupt),
             };
@@ -281,7 +298,11 @@ impl<'a> BookSide<'a> {
         while current != NONE {
             match self.tag(current)? {
                 TAG_LEAF => {
-                    return if self.leaf(current)?.key() == key { Ok(current) } else { Err(Error::OrderNotFound) };
+                    return if self.leaf(current)?.key() == key {
+                        Ok(current)
+                    } else {
+                        Err(Error::OrderNotFound)
+                    };
                 }
                 TAG_INNER => {
                     let inner = self.inner(current)?;
@@ -344,8 +365,12 @@ impl<'a> BookSide<'a> {
             if leaf.owner == *owner {
                 self.remove(leaf.key())?;
                 orders += 1;
-                reserve = reserve.checked_add(leaf.reserve).ok_or(Error::ArithmeticOverflow)?;
-                lots = lots.checked_add(leaf.quantity).ok_or(Error::ArithmeticOverflow)?;
+                reserve = reserve
+                    .checked_add(leaf.reserve)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                lots = lots
+                    .checked_add(leaf.quantity)
+                    .ok_or(Error::ArithmeticOverflow)?;
             }
         }
         Ok((orders, reserve, lots))
@@ -366,7 +391,14 @@ impl<'a> BookSide<'a> {
 }
 
 /// Resets a page to an empty tree for `epoch`.
-pub fn init_page(data: &mut [u8], bump: u8, market: &Address, side: u8, page: u8, epoch: u32) -> Result<(), ProgramError> {
+pub fn init_page(
+    data: &mut [u8],
+    bump: u8,
+    market: &Address,
+    side: u8,
+    page: u8,
+    epoch: u32,
+) -> Result<(), ProgramError> {
     data.fill(0);
     let header = crate::state::init_header::<BookPageHeader>(data, bump)?;
     header.side = side;

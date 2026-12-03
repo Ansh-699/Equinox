@@ -13,7 +13,10 @@ fn open_account_creates_receipt_user_and_ticket() {
     let account = env.get::<UserAccount>(&user(&key));
     assert_eq!(account.owner, key.to_bytes());
     assert!(account.positions.iter().all(|p| p.market == NO_MARKET));
-    assert_eq!(env.get::<WithdrawTicket>(&ticket(&key)).owner, key.to_bytes());
+    assert_eq!(
+        env.get::<WithdrawTicket>(&ticket(&key)).owner,
+        key.to_bytes()
+    );
     assert_err(env.open_account(&alice), Error::AlreadyInitialized);
 }
 
@@ -36,9 +39,17 @@ fn deposit_rejects_pause_zero_and_wrong_vault() {
     let mut env = Env::new();
     let alice = env.trader(1_000);
     assert_err(env.deposit(&alice, 0), Error::InvalidAccount);
-    env.send_admin(ix(vec![SET_PAUSE, PAUSE_DEPOSITS], vec![rs(env.admin.pubkey()), w(exchange())])).unwrap();
+    env.send_admin(ix(
+        vec![SET_PAUSE, PAUSE_DEPOSITS],
+        vec![rs(env.admin.pubkey()), w(exchange())],
+    ))
+    .unwrap();
     assert_err(env.deposit(&alice, 10), Error::Paused);
-    env.send_admin(ix(vec![SET_PAUSE, 0], vec![rs(env.admin.pubkey()), w(exchange())])).unwrap();
+    env.send_admin(ix(
+        vec![SET_PAUSE, 0],
+        vec![rs(env.admin.pubkey()), w(exchange())],
+    ))
+    .unwrap();
 
     // A token account the exchange does not own as its vault.
     let key = alice.pubkey();
@@ -47,7 +58,17 @@ fn deposit_rejects_pause_zero_and_wrong_vault() {
     data.extend_from_slice(&10u64.to_le_bytes());
     let ata = env.ata(&key);
     let result = env.send(
-        ix(data, vec![rs(key), r(exchange()), w(receipt(&key)), w(ata), w(fake), r(Address::new_from_array(spl_token_id()))]),
+        ix(
+            data,
+            vec![
+                rs(key),
+                r(exchange()),
+                w(receipt(&key)),
+                w(ata),
+                w(fake),
+                r(Address::new_from_array(spl_token_id())),
+            ],
+        ),
         &[&alice],
     );
     assert_err(result, Error::InvalidAccount);
@@ -63,7 +84,17 @@ fn deposit_into_someone_elses_receipt_is_rejected() {
     data.extend_from_slice(&10u64.to_le_bytes());
     let ata = env.ata(&key);
     let result = env.send(
-        ix(data, vec![rs(key), r(exchange()), w(receipt(&bob.pubkey())), w(ata), w(vault()), r(Address::new_from_array(spl_token_id()))]),
+        ix(
+            data,
+            vec![
+                rs(key),
+                r(exchange()),
+                w(receipt(&bob.pubkey())),
+                w(ata),
+                w(vault()),
+                r(Address::new_from_array(spl_token_id())),
+            ],
+        ),
         &[&alice],
     );
     assert_err(result, Error::InvalidAccount);

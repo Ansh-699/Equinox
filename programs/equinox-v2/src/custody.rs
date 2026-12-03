@@ -38,7 +38,11 @@ pub fn open_account(program_id: &Address, accounts: &[AccountView]) -> ProgramRe
 /// 20 `OpenFund` (L1, admin): as `OpenAccount` with the admin paying, data
 /// `kind u8` (0 insurance, 1 LP vault). Opens the receipt, user account and
 /// ticket of the fund's owner key (`fund_owner`).
-pub fn open_fund(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+pub fn open_fund(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
     let [admin, exchange, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -50,29 +54,58 @@ pub fn open_fund(program_id: &Address, accounts: &[AccountView], data: &mut Read
     if kind > FUND_LP_VAULT {
         return Err(Error::InvalidInstruction.into());
     }
-    open(program_id, state, admin, &fund_owner(kind, program_id).to_bytes(), rest)
+    open(
+        program_id,
+        state,
+        admin,
+        &fund_owner(kind, program_id).to_bytes(),
+        rest,
+    )
 }
 
 /// Creates `[receipt, user, ticket]` for `owner_key`, paid by `payer`.
-fn open(program_id: &Address, state: &Exchange, payer: &AccountView, owner_key: &[u8; 32], accounts: &[AccountView]) -> ProgramResult {
+fn open(
+    program_id: &Address,
+    state: &Exchange,
+    payer: &AccountView,
+    owner_key: &[u8; 32],
+    accounts: &[AccountView],
+) -> ProgramResult {
     let [receipt, user, ticket, system, tails @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let key = &owner_key[..];
-    let (receipt_address, receipt_bump) = Address::find_program_address(&[RECEIPT_SEED, key], program_id);
+    let (receipt_address, receipt_bump) =
+        Address::find_program_address(&[RECEIPT_SEED, key], program_id);
     let (user_address, user_bump) = Address::find_program_address(&[USER_SEED, key], program_id);
-    let (ticket_address, ticket_bump) = Address::find_program_address(&[TICKET_SEED, key], program_id);
-    if *receipt.address() != receipt_address || *user.address() != user_address || *ticket.address() != ticket_address {
+    let (ticket_address, ticket_bump) =
+        Address::find_program_address(&[TICKET_SEED, key], program_id);
+    if *receipt.address() != receipt_address
+        || *user.address() != user_address
+        || *ticket.address() != ticket_address
+    {
         return Err(Error::InvalidAccount.into());
     }
     let rb = [receipt_bump];
-    create_pda(payer, receipt, Receipt::LEN, program_id, &[Signer::from(&crate::seeds!(RECEIPT_SEED, key, &rb))])?;
+    create_pda(
+        payer,
+        receipt,
+        Receipt::LEN,
+        program_id,
+        &[Signer::from(&crate::seeds!(RECEIPT_SEED, key, &rb))],
+    )?;
     init_header::<Receipt>(bytes_mut(receipt), receipt_bump)?.owner = *owner_key;
 
     let ub = [user_bump];
     let user_seeds = crate::seeds!(USER_SEED, key, &ub);
     let user_signer = Signer::from(&user_seeds);
-    create_pda(payer, user, UserAccount::LEN, program_id, core::slice::from_ref(&user_signer))?;
+    create_pda(
+        payer,
+        user,
+        UserAccount::LEN,
+        program_id,
+        core::slice::from_ref(&user_signer),
+    )?;
     let account = init_header::<UserAccount>(bytes_mut(user), user_bump)?;
     account.owner = *owner_key;
     account.positions = [Position::EMPTY; MAX_POSITIONS];
@@ -80,20 +113,48 @@ fn open(program_id: &Address, state: &Exchange, payer: &AccountView, owner_key: 
     let tb = [ticket_bump];
     let ticket_seeds = crate::seeds!(TICKET_SEED, key, &tb);
     let ticket_signer = Signer::from(&ticket_seeds);
-    create_pda(payer, ticket, WithdrawTicket::LEN, program_id, core::slice::from_ref(&ticket_signer))?;
+    create_pda(
+        payer,
+        ticket,
+        WithdrawTicket::LEN,
+        program_id,
+        core::slice::from_ref(&ticket_signer),
+    )?;
     init_header::<WithdrawTicket>(bytes_mut(ticket), ticket_bump)?.owner = *owner_key;
 
     if state.rollup() {
         let validator = Address::new_from_array(state.validator);
         let first = DelegationTail::parse(tails)?;
         let second = DelegationTail::parse(tails.get(5..).unwrap_or(&[]))?;
-        magicblock::delegate(program_id, user, &[USER_SEED, key], &user_signer, payer, system, &first, &validator)?;
-        magicblock::delegate(program_id, ticket, &[TICKET_SEED, key], &ticket_signer, payer, system, &second, &validator)?;
+        magicblock::delegate(
+            program_id,
+            user,
+            &[USER_SEED, key],
+            &user_signer,
+            payer,
+            system,
+            &first,
+            &validator,
+        )?;
+        magicblock::delegate(
+            program_id,
+            ticket,
+            &[TICKET_SEED, key],
+            &ticket_signer,
+            payer,
+            system,
+            &second,
+            &validator,
+        )?;
     }
     Ok(())
 }
 
-pub fn load_receipt<'a>(view: &'a AccountView, owner: &[u8; 32], program_id: &Address) -> Result<&'a Receipt, ProgramError> {
+pub fn load_receipt<'a>(
+    view: &'a AccountView,
+    owner: &[u8; 32],
+    program_id: &Address,
+) -> Result<&'a Receipt, ProgramError> {
     let receipt = load::<Receipt, 2>(view, &[RECEIPT_SEED, owner], program_id, false)?;
     if receipt.owner != *owner {
         return Err(Error::InvalidAccount.into());
@@ -115,7 +176,10 @@ pub fn deposit(program_id: &Address, accounts: &[AccountView], data: &mut Reader
     if state.pause & PAUSE_DEPOSITS != 0 {
         return Err(Error::Paused.into());
     }
-    if amount == 0 || vault.address().to_bytes() != state.vault || *token_program.address() != pinocchio_token::ID {
+    if amount == 0
+        || vault.address().to_bytes() != state.vault
+        || *token_program.address() != pinocchio_token::ID
+    {
         return Err(Error::InvalidAccount.into());
     }
     let key = owner.address().to_bytes();
@@ -123,7 +187,10 @@ pub fn deposit(program_id: &Address, accounts: &[AccountView], data: &mut Reader
     if receipt.owner != key {
         return Err(Error::InvalidAccount.into());
     }
-    receipt.deposited_total = receipt.deposited_total.checked_add(amount).ok_or(Error::ArithmeticOverflow)?;
+    receipt.deposited_total = receipt
+        .deposited_total
+        .checked_add(amount)
+        .ok_or(Error::ArithmeticOverflow)?;
     // The token program rejects a source of another mint than the vault's.
     Transfer::<&AccountView>::new(source, vault, owner, amount).invoke()
 }
@@ -132,7 +199,11 @@ pub fn deposit(program_id: &Address, accounts: &[AccountView], data: &mut Reader
 /// deposits made since the last touch, and re-debits withdrawals the ticket
 /// records but the account does not (after a rollup reset restored the
 /// account from an older checkpoint). Runs before every other change.
-pub fn touch(user: &mut UserAccount, receipt: &Receipt, ticket: &WithdrawTicket) -> Result<(), Error> {
+pub fn touch(
+    user: &mut UserAccount,
+    receipt: &Receipt,
+    ticket: &WithdrawTicket,
+) -> Result<(), Error> {
     if receipt.deposited_total > user.credited_deposits {
         let credit = receipt.deposited_total - user.credited_deposits;
         user.collateral = risk::to_i64(i128::from(user.collateral) + i128::from(credit))?;
@@ -173,8 +244,14 @@ pub fn load_user<'a>(
 /// commits the ticket with a post-commit action that calls this program's
 /// `pay_withdrawal` on L1. `owner_token` is only named in that action; L1
 /// checks it is the owner's canonical USDC account.
-pub fn request_withdrawal(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [owner, exchange, user, receipt, ticket, board, checkpoint, owner_token, rest @ ..] = accounts else {
+pub fn request_withdrawal(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [owner, exchange, user, receipt, ticket, board, checkpoint, owner_token, rest @ ..] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let amount = data.u64()?;
@@ -200,7 +277,10 @@ pub fn request_withdrawal(program_id: &Address, accounts: &[AccountView], data: 
         return Err(Error::InsufficientCollateral.into());
     }
     account.collateral = risk::to_i64(i128::from(account.collateral) - i128::from(amount))?;
-    account.withdraw_debited_total = account.withdraw_debited_total.checked_add(amount).ok_or(Error::ArithmeticOverflow)?;
+    account.withdraw_debited_total = account
+        .withdraw_debited_total
+        .checked_add(amount)
+        .ok_or(Error::ArithmeticOverflow)?;
     let ticket_state = load_mut::<WithdrawTicket, 2>(ticket, &[TICKET_SEED, &key], program_id)?;
     ticket_state.requested_total = account.withdraw_debited_total;
 
@@ -209,7 +289,11 @@ pub fn request_withdrawal(program_id: &Address, accounts: &[AccountView], data: 
         let bump = [ckpt.bump];
         let seeds = crate::seeds!(CHECKPOINT_SEED, &bump);
         let vault = Address::new_from_array(state.vault);
-        let vault_authority = Address::derive_address(&[VAULT_AUTHORITY_SEED], Some(state.vault_authority_bump), program_id);
+        let vault_authority = Address::derive_address(
+            &[VAULT_AUTHORITY_SEED],
+            Some(state.vault_authority_bump),
+            program_id,
+        );
         commit.commit_with_action(
             ticket,
             &Signer::from(&seeds),
@@ -243,7 +327,9 @@ pub fn request_withdrawal(program_id: &Address, accounts: &[AccountView], data: 
 /// the last complete checkpoint. Paying is idempotent; anyone can call it
 /// again later for the remainder.
 pub fn pay_withdrawal(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [exchange, receipt, user, ticket, checkpoint, vault, vault_authority, owner_token, token_program, ..] = accounts else {
+    let [exchange, receipt, user, ticket, checkpoint, vault, vault_authority, owner_token, token_program, ..] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let state = load_exchange(exchange, program_id)?;
@@ -260,7 +346,11 @@ pub fn pay_withdrawal(program_id: &Address, accounts: &[AccountView]) -> Program
     }
     if vault.address().to_bytes() != state.vault
         || *vault_authority.address()
-            != Address::derive_address(&[VAULT_AUTHORITY_SEED], Some(state.vault_authority_bump), program_id)
+            != Address::derive_address(
+                &[VAULT_AUTHORITY_SEED],
+                Some(state.vault_authority_bump),
+                program_id,
+            )
         || *token_program.address() != pinocchio_token::ID
     {
         return Err(Error::InvalidAccount.into());
@@ -282,14 +372,18 @@ pub fn pay_withdrawal(program_id: &Address, accounts: &[AccountView]) -> Program
     receipt.paid_total += amount;
     let bump = [state.vault_authority_bump];
     let seeds = crate::seeds!(VAULT_AUTHORITY_SEED, &bump);
-    Transfer::<&AccountView>::new(vault, owner_token, vault_authority, amount).invoke_signed(&[Signer::from(&seeds)])
+    Transfer::<&AccountView>::new(vault, owner_token, vault_authority, amount)
+        .invoke_signed(&[Signer::from(&seeds)])
 }
 
 /// `min(requested, cap) - paid`, floored at zero.
 pub fn payable(user: &UserAccount, ticket: &WithdrawTicket, receipt: &Receipt) -> u64 {
     let deposits_since = receipt.deposited_total.saturating_sub(user.ckpt_deposits);
     let cap = user.ckpt_limit.saturating_add(deposits_since);
-    ticket.requested_total.min(cap).saturating_sub(receipt.paid_total)
+    ticket
+        .requested_total
+        .min(cap)
+        .saturating_sub(receipt.paid_total)
 }
 
 #[cfg(test)]

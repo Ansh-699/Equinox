@@ -30,17 +30,29 @@ fn full_sequence_writes_limits_and_unlocks() {
     let pending = env.get::<Checkpoint>(&checkpoint()).pending_id;
     assert!(pending > 0);
     // Matching and cancels pause while it runs.
-    assert_err(env.place(&bob, &m, BID, IOC, PX, 1), Error::CheckpointInProgress);
+    assert_err(
+        env.place(&bob, &m, BID, IOC, PX, 1),
+        Error::CheckpointInProgress,
+    );
     assert_err(env.finish_checkpoint(), Error::CheckpointIncomplete);
 
     env.checkpoint_user(&alice.pubkey()).unwrap();
-    assert_err(env.checkpoint_user(&alice.pubkey()), Error::NothingToCheckpoint);
+    assert_err(
+        env.checkpoint_user(&alice.pubkey()),
+        Error::NothingToCheckpoint,
+    );
     env.checkpoint_user(&bob.pubkey()).unwrap();
     let meta = env.finish_checkpoint().unwrap();
-    println!("CU finish_checkpoint 1 market: {}", meta.compute_units_consumed);
+    println!(
+        "CU finish_checkpoint 1 market: {}",
+        meta.compute_units_consumed
+    );
 
     let ckpt = env.get::<Checkpoint>(&checkpoint());
-    assert_eq!((ckpt.in_progress, ckpt.complete_id, ckpt.users_written), (0, pending, 2));
+    assert_eq!(
+        (ckpt.in_progress, ckpt.complete_id, ckpt.users_written),
+        (0, pending, 2)
+    );
     let b = env.get::<UserAccount>(&user(&bob.pubkey()));
     // Bob: 1000 - 0.004 fee, 4 lots long needs 0.4 initial margin.
     assert_eq!(b.ckpt_id, pending);
@@ -72,7 +84,10 @@ fn exposed_users_are_written_every_time_and_flat_users_are_freed() {
     assert_eq!(env.position(&bob.pubkey(), 0).market, NO_MARKET);
     assert_eq!(env.get::<Market>(&m).needs_count, 0);
     env.begin_checkpoint().unwrap();
-    assert_err(env.checkpoint_user(&bob.pubkey()), Error::NothingToCheckpoint);
+    assert_err(
+        env.checkpoint_user(&bob.pubkey()),
+        Error::NothingToCheckpoint,
+    );
     env.finish_checkpoint().unwrap();
 }
 
@@ -82,10 +97,19 @@ fn begin_and_finish_need_the_keeper_and_every_market() {
     env.consume_all();
     let outsider = Keypair::new();
     env.svm.airdrop(&outsider.pubkey(), 1_000_000_000).unwrap();
-    let result = env.send(ix(vec![BEGIN_CHECKPOINT], vec![rs(outsider.pubkey()), r(exchange()), w(checkpoint()), w(m)]), &[&outsider]);
+    let result = env.send(
+        ix(
+            vec![BEGIN_CHECKPOINT],
+            vec![rs(outsider.pubkey()), r(exchange()), w(checkpoint()), w(m)],
+        ),
+        &[&outsider],
+    );
     assert_err(result, Error::Unauthorized);
     let a = env.admin.pubkey();
-    let result = env.send_admin(ix(vec![BEGIN_CHECKPOINT], vec![rs(a), r(exchange()), w(checkpoint())]));
+    let result = env.send_admin(ix(
+        vec![BEGIN_CHECKPOINT],
+        vec![rs(a), r(exchange()), w(checkpoint())],
+    ));
     assert!(result.is_err(), "a listed market is missing");
     env.begin_checkpoint().unwrap();
     assert_err(env.begin_checkpoint(), Error::CheckpointInProgress);

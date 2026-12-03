@@ -28,7 +28,10 @@ fn base58_decode(text: &str) -> [u8; 32] {
             carry >>= 8;
         }
     }
-    bytes.extend(std::iter::repeat_n(0, text.bytes().take_while(|&c| c == b'1').count()));
+    bytes.extend(std::iter::repeat_n(
+        0,
+        text.bytes().take_while(|&c| c == b'1').count(),
+    ));
     bytes.reverse();
     bytes.try_into().unwrap_or_else(|v: Vec<u8>| {
         panic!(

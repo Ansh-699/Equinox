@@ -12,7 +12,11 @@ pub const MAX_SESSION_SECONDS: i64 = 7 * 24 * 3600;
 
 /// 26 `OpenSession` (L1): `[owner (s,w), session (w), system_program]`,
 /// data `key [32], expires_at i64, actions u8` (1 place, 2 cancel).
-pub fn open_session(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+pub fn open_session(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
     let [owner, session, _system, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
@@ -33,12 +37,24 @@ pub fn open_session(program_id: &Address, accounts: &[AccountView], data: &mut R
     {
         return Err(Error::InvalidInstruction.into());
     }
-    let (address, bump) = Address::find_program_address(&[SESSION_SEED, &owner_key, &key], program_id);
+    let (address, bump) =
+        Address::find_program_address(&[SESSION_SEED, &owner_key, &key], program_id);
     if *session.address() != address {
         return Err(Error::InvalidAccount.into());
     }
     let b = [bump];
-    create_pda(owner, session, TradingSession::LEN, program_id, &[Signer::from(&crate::seeds!(SESSION_SEED, &owner_key, &key, &b))])?;
+    create_pda(
+        owner,
+        session,
+        TradingSession::LEN,
+        program_id,
+        &[Signer::from(&crate::seeds!(
+            SESSION_SEED,
+            &owner_key,
+            &key,
+            &b
+        ))],
+    )?;
     let state = init_header::<TradingSession>(bytes_mut(session), bump)?;
     state.owner = owner_key;
     state.key = key;

@@ -23,15 +23,34 @@ fn taker_settles_at_once_and_maker_waits_in_the_ring() {
     let (mut env, m, alice, bob) = setup();
     env.place(&alice, &m, ASK, LIMIT, PX, 10).unwrap();
     let maker = env.position(&alice.pubkey(), 0);
-    assert_eq!((maker.open_orders, maker.reserved_margin), (1, 1_000_000), "10% of 10 lots at 1.0");
-    assert_eq!(env.collateral(&alice.pubkey()), DEPOSIT as i64, "deposit credited on the first touch");
+    assert_eq!(
+        (maker.open_orders, maker.reserved_margin),
+        (1, 1_000_000),
+        "10% of 10 lots at 1.0"
+    );
+    assert_eq!(
+        env.collateral(&alice.pubkey()),
+        DEPOSIT as i64,
+        "deposit credited on the first touch"
+    );
 
     env.place(&bob, &m, BID, IOC, PX, 4).unwrap();
     let taker = env.position(&bob.pubkey(), 0);
     assert_eq!((taker.base, taker.entry), (4, 4 * PX));
-    assert_eq!(env.collateral(&bob.pubkey()), DEPOSIT as i64 - 4_000, "10 bps taker fee on 4.0");
+    assert_eq!(
+        env.collateral(&bob.pubkey()),
+        DEPOSIT as i64 - 4_000,
+        "10 bps taker fee on 4.0"
+    );
     let state = env.get::<Market>(&m);
-    assert_eq!((state.events_pushed, state.events_consumed, state.open_interest_long), (1, 0, 4));
+    assert_eq!(
+        (
+            state.events_pushed,
+            state.events_consumed,
+            state.open_interest_long
+        ),
+        (1, 0, 4)
+    );
     assert_eq!(state.fees_accrued, 4_000);
     // The maker is untouched until the event is consumed.
     assert_eq!(env.position(&alice.pubkey(), 0).base, 0);
@@ -59,7 +78,11 @@ fn matching_walks_price_time_across_pages_with_a_partial_last_fill() {
     let expected_entry: i64 = (0..7).map(|i| 2 * (PX + i * 100)).sum::<i64>() + PX + 700;
     assert_eq!((taker.base, taker.entry), (15, expected_entry));
     assert_eq!(env.get::<Market>(&m).events_pushed, 8);
-    assert_eq!(env.position(&alice.pubkey(), 0).open_orders, 70, "fills reach the maker at consume");
+    assert_eq!(
+        env.position(&alice.pubkey(), 0).open_orders,
+        70,
+        "fills reach the maker at consume"
+    );
 }
 
 #[test]
@@ -72,17 +95,26 @@ fn cross_margin_rejects_orders_beyond_collateral() {
     let carol = env.trader(1_000_000);
     env.deposit(&carol, 1_000_000).unwrap();
     // 10% initial margin: 1.0 USDC carries 10 lots at 1.0.
-    assert_err(env.place(&carol, &m0, BID, LIMIT, PX, 11), Error::InsufficientMargin);
+    assert_err(
+        env.place(&carol, &m0, BID, LIMIT, PX, 11),
+        Error::InsufficientMargin,
+    );
     env.place(&carol, &m0, BID, LIMIT, PX, 10).unwrap();
     // The reservation in market 0 leaves nothing for market 1.
-    assert_err(env.place(&carol, &m1, BID, LIMIT, PX, 1), Error::InsufficientMargin);
+    assert_err(
+        env.place(&carol, &m1, BID, LIMIT, PX, 1),
+        Error::InsufficientMargin,
+    );
 }
 
 #[test]
 fn post_only_ioc_and_cancel() {
     let (mut env, m, alice, bob) = setup();
     env.place(&alice, &m, ASK, LIMIT, PX, 5).unwrap();
-    assert_err(env.place(&bob, &m, BID, POST_ONLY, PX, 1), Error::PostOnlyWouldCross);
+    assert_err(
+        env.place(&bob, &m, BID, POST_ONLY, PX, 1),
+        Error::PostOnlyWouldCross,
+    );
     env.place(&bob, &m, BID, POST_ONLY, PX - 100, 3).unwrap();
     // IOC beyond the book never rests.
     env.place(&bob, &m, BID, IOC, PX - 200, 3).unwrap();
@@ -101,15 +133,20 @@ fn self_trade_modes() {
     let (mut env, m, alice, bob) = setup();
     env.place(&alice, &m, ASK, LIMIT, PX, 5).unwrap(); // seq 0
     env.place(&bob, &m, ASK, LIMIT, PX + 100, 5).unwrap(); // seq 1
-    assert_err(env.place_stp(&alice, &m, BID, LIMIT, STP_ABORT, PX + 100, 6), Error::SelfTrade);
+    assert_err(
+        env.place_stp(&alice, &m, BID, LIMIT, STP_ABORT, PX + 100, 6),
+        Error::SelfTrade,
+    );
 
     // Decrement-take: shrink by the own order and stop; nothing rests.
-    env.place_stp(&alice, &m, BID, LIMIT, STP_DECREMENT_TAKE, PX + 100, 6).unwrap();
+    env.place_stp(&alice, &m, BID, LIMIT, STP_DECREMENT_TAKE, PX + 100, 6)
+        .unwrap();
     let a = env.position(&alice.pubkey(), 0);
     assert_eq!((a.base, a.open_orders), (0, 1));
 
     // Cancel-provide: drop the own ask and take bob's.
-    env.place_stp(&alice, &m, BID, LIMIT, STP_CANCEL_PROVIDE, PX + 100, 5).unwrap();
+    env.place_stp(&alice, &m, BID, LIMIT, STP_CANCEL_PROVIDE, PX + 100, 5)
+        .unwrap();
     let a = env.position(&alice.pubkey(), 0);
     assert_eq!((a.base, a.open_orders, a.reserved_margin), (5, 0, 0));
 }
@@ -136,7 +173,8 @@ fn stale_price_and_reduce_only_mode_allow_only_reductions() {
     data.extend_from_slice(&10u16.to_le_bytes());
     data.extend_from_slice(&0u64.to_le_bytes());
     let admin = env.admin.pubkey();
-    env.send_admin(ix(data, vec![rs(admin), r(exchange()), w(m), w(board())])).unwrap();
+    env.send_admin(ix(data, vec![rs(admin), r(exchange()), w(m), w(board())]))
+        .unwrap();
     assert_err(env.place(&bob, &m, ASK, IOC, PX, 1), Error::MarketHalted);
 }
 
@@ -153,7 +191,11 @@ fn open_interest_cap_and_trading_pause() {
     assert_err(env.place(&bob, &m, BID, IOC, PX, 6), Error::OpenInterestCap);
     env.place(&bob, &m, BID, IOC, PX, 5).unwrap();
 
-    env.send_admin(ix(vec![SET_PAUSE, PAUSE_TRADING], vec![rs(env.admin.pubkey()), w(exchange())])).unwrap();
+    env.send_admin(ix(
+        vec![SET_PAUSE, PAUSE_TRADING],
+        vec![rs(env.admin.pubkey()), w(exchange())],
+    ))
+    .unwrap();
     assert_err(env.place(&bob, &m, BID, IOC, PX, 1), Error::Paused);
 }
 
@@ -167,10 +209,16 @@ fn compute_units_per_fill_count() {
         }
         let meta = env.place(&bob, &m, BID, IOC, PX + 1_000, fills).unwrap();
         assert_eq!(env.position(&bob.pubkey(), 0).base, fills as i64);
-        println!("CU place_order {fills} fill(s): {}", meta.compute_units_consumed);
+        println!(
+            "CU place_order {fills} fill(s): {}",
+            meta.compute_units_consumed
+        );
         let rest = env.place(&bob, &m, BID, LIMIT, PX - 1_000, 1).unwrap();
         if fills == 1 {
-            println!("CU place_order resting, no fill: {}", rest.compute_units_consumed);
+            println!(
+                "CU place_order resting, no fill: {}",
+                rest.compute_units_consumed
+            );
         }
     }
 }

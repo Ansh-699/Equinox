@@ -33,7 +33,8 @@ fn setup(trade: i64, mid: i64) -> Setup {
     env.place(&carol, &m, BID, LIMIT, mid - 1_000, 5).unwrap();
     env.place(&carol, &m, ASK, LIMIT, mid + 1_000, 5).unwrap();
     env.consume_all();
-    env.update_funding(&m).expect("first crank only starts the clock");
+    env.update_funding(&m)
+        .expect("first crank only starts the clock");
     assert_eq!(env.get::<Market>(&m).funding_index, 0);
     let t = env.now + 3_599;
     env.set_time(t);
@@ -48,41 +49,72 @@ fn fee(notional: i64, bps: u16) -> i64 {
 
 #[test]
 fn a_book_above_the_index_makes_longs_pay_shorts() {
-    let Setup { mut env, m, alice, bob } = setup(1_005_000, 1_005_000);
+    let Setup {
+        mut env,
+        m,
+        alice,
+        bob,
+    } = setup(1_005_000, 1_005_000);
     let state = env.get::<Market>(&m);
-    assert_eq!((state.funding_index, state.funding_premium_bps), (STEP * 1_000_000, 50));
-    assert_eq!(env.get::<PriceBoard>(&board()).slots[0].funding_index, state.funding_index);
+    assert_eq!(
+        (state.funding_index, state.funding_premium_bps),
+        (STEP * 1_000_000, 50)
+    );
+    assert_eq!(
+        env.get::<PriceBoard>(&board()).slots[0].funding_index,
+        state.funding_index
+    );
 
     // Before it settles, the funding Bob owes already counts against his
     // health: collateral less his entry fee, his loss at the index, the
     // funding owed and 10% initial margin on 10.0.
     let free = DEPOSIT as i64 - fee(10_050_000, TAKER_FEE_BPS) - 50_000 - 10 * STEP - 1_000_000;
-    assert_err(env.request_withdrawal(&bob, free as u64 + 1), Error::InsufficientCollateral);
+    assert_err(
+        env.request_withdrawal(&bob, free as u64 + 1),
+        Error::InsufficientCollateral,
+    );
     env.request_withdrawal(&bob, free as u64).unwrap();
 
     // Bob (long 10) sells one lot into Carol's bid: he pays 10 * 625.
     let before = env.collateral(&bob.pubkey());
     env.place(&bob, &m, ASK, IOC, 1_004_000, 1).unwrap();
     let realized = 1_004_000 - 1_005_000;
-    assert_eq!(env.collateral(&bob.pubkey()), before - 10 * STEP + realized - fee(1_004_000, TAKER_FEE_BPS));
+    assert_eq!(
+        env.collateral(&bob.pubkey()),
+        before - 10 * STEP + realized - fee(1_004_000, TAKER_FEE_BPS)
+    );
 
     // Alice (short 10) buys one lot from Carol's ask: she receives it.
     let before = env.collateral(&alice.pubkey());
     env.place(&alice, &m, BID, IOC, 1_006_000, 1).unwrap();
     let realized = 1_005_000 - 1_006_000;
-    assert_eq!(env.collateral(&alice.pubkey()), before + 10 * STEP + realized - fee(1_006_000, TAKER_FEE_BPS));
+    assert_eq!(
+        env.collateral(&alice.pubkey()),
+        before + 10 * STEP + realized - fee(1_006_000, TAKER_FEE_BPS)
+    );
 }
 
 #[test]
 fn a_book_below_the_index_makes_shorts_pay_longs() {
-    let Setup { mut env, m, alice, bob } = setup(995_000, 995_000);
+    let Setup {
+        mut env,
+        m,
+        alice,
+        bob,
+    } = setup(995_000, 995_000);
     assert_eq!(env.get::<Market>(&m).funding_index, -STEP * 1_000_000);
     let before = env.collateral(&bob.pubkey());
     env.place(&bob, &m, ASK, IOC, 994_000, 1).unwrap();
-    assert_eq!(env.collateral(&bob.pubkey()), before + 10 * STEP - 1_000 - fee(994_000, TAKER_FEE_BPS));
+    assert_eq!(
+        env.collateral(&bob.pubkey()),
+        before + 10 * STEP - 1_000 - fee(994_000, TAKER_FEE_BPS)
+    );
     let before = env.collateral(&alice.pubkey());
     env.place(&alice, &m, BID, IOC, 996_000, 1).unwrap();
-    assert_eq!(env.collateral(&alice.pubkey()), before - 10 * STEP - 1_000 - fee(996_000, TAKER_FEE_BPS));
+    assert_eq!(
+        env.collateral(&alice.pubkey()),
+        before - 10 * STEP - 1_000 - fee(996_000, TAKER_FEE_BPS)
+    );
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 use crate::{
     error::Error,
-    state::{PriceBoard, PriceSlot, Position, UserAccount, MAX_MARKETS, NO_MARKET},
+    state::{Position, PriceBoard, PriceSlot, UserAccount, MAX_MARKETS, NO_MARKET},
 };
 
 pub const BPS: i128 = 10_000;
@@ -37,7 +37,11 @@ pub fn initial_margin_bps(slot: &PriceSlot) -> i128 {
 }
 
 pub fn notional(base: i64, price: i64) -> Result<i128, Error> {
-    checked(i128::from(base).checked_abs().and_then(|b| b.checked_mul(i128::from(price))))
+    checked(
+        i128::from(base)
+            .checked_abs()
+            .and_then(|b| b.checked_mul(i128::from(price))),
+    )
 }
 
 pub fn fee(notional: i128, bps: u16) -> Result<i128, Error> {
@@ -47,7 +51,12 @@ pub fn fee(notional: i128, bps: u16) -> Result<i128, Error> {
 /// Applies a fill of `quantity` lots (positive buys) at `price` to `pos`,
 /// moving realised PnL into `collateral`. Entry value is allocated to the
 /// closed quantity pro rata, as in v1.
-pub fn apply_fill(pos: &mut Position, collateral: &mut i64, quantity: i64, price: i64) -> Result<(), Error> {
+pub fn apply_fill(
+    pos: &mut Position,
+    collateral: &mut i64,
+    quantity: i64,
+    price: i64,
+) -> Result<(), Error> {
     if price <= 0 || quantity == 0 {
         return Err(Error::InvalidPrice);
     }
@@ -56,20 +65,36 @@ pub fn apply_fill(pos: &mut Position, collateral: &mut i64, quantity: i64, price
     let px = i128::from(price);
     let entry = i128::from(pos.entry);
     let (base, new_entry, realized) = if old == 0 || (old > 0) == (qty > 0) {
-        (old + qty, checked(entry.checked_add(checked(qty.checked_mul(px))?))?, 0)
+        (
+            old + qty,
+            checked(entry.checked_add(checked(qty.checked_mul(px))?))?,
+            0,
+        )
     } else {
         let old_abs = old.abs();
         let close = old_abs.min(qty.abs());
         let allocated = checked(entry.checked_mul(close))? / old_abs;
         let proceeds = checked(close.checked_mul(px))?;
-        let realized = if old > 0 { proceeds - allocated } else { -allocated - proceeds };
+        let realized = if old > 0 {
+            proceeds - allocated
+        } else {
+            -allocated - proceeds
+        };
         let remaining = qty.abs() - close;
         if remaining == 0 {
             let base = if old > 0 { old - close } else { old + close };
-            (base, if base == 0 { 0 } else { entry - allocated }, realized)
+            (
+                base,
+                if base == 0 { 0 } else { entry - allocated },
+                realized,
+            )
         } else {
             let sign = qty.signum();
-            (sign * remaining, checked((sign * remaining).checked_mul(px))?, realized)
+            (
+                sign * remaining,
+                checked((sign * remaining).checked_mul(px))?,
+                realized,
+            )
         }
     };
     pos.base = to_i64(base)?;
@@ -111,12 +136,18 @@ impl Health {
     /// Collateral that can leave without breaking initial margin; never
     /// unrealised profit (capped at collateral) and never negative.
     pub fn free(&self, collateral: i64) -> i128 {
-        (self.equity - self.initial).min(i128::from(collateral)).max(0)
+        (self.equity - self.initial)
+            .min(i128::from(collateral))
+            .max(0)
     }
 }
 
 pub fn price_slot(board: &PriceBoard, market: u16) -> Result<&PriceSlot, Error> {
-    board.slots.get(market as usize).filter(|_| (market as usize) < MAX_MARKETS).ok_or(Error::InvalidAccount)
+    board
+        .slots
+        .get(market as usize)
+        .filter(|_| (market as usize) < MAX_MARKETS)
+        .ok_or(Error::InvalidAccount)
 }
 
 /// Cross-margin health over every slot, priced from the board.
@@ -126,8 +157,16 @@ pub fn health(user: &UserAccount, board: &PriceBoard, now: i64) -> Result<Health
 
 /// `health` with one market priced at `mark` instead of its index (the
 /// liquidation trigger price).
-pub fn health_at(user: &UserAccount, board: &PriceBoard, now: i64, mark: Option<(u16, i64)>) -> Result<Health, Error> {
-    let mut h = Health { equity: i128::from(user.collateral), ..Health::default() };
+pub fn health_at(
+    user: &UserAccount,
+    board: &PriceBoard,
+    now: i64,
+    mark: Option<(u16, i64)>,
+) -> Result<Health, Error> {
+    let mut h = Health {
+        equity: i128::from(user.collateral),
+        ..Health::default()
+    };
     for pos in user.positions.iter().filter(|p| p.market != NO_MARKET) {
         let slot = price_slot(board, pos.market)?;
         if pos.base != 0 {
@@ -142,8 +181,14 @@ pub fn health_at(user: &UserAccount, board: &PriceBoard, now: i64, mark: Option<
             let owed = funding_owed(pos.base, pos.funding_index, slot.funding_index)?;
             h.equity = checked(h.equity.checked_add(value - i128::from(pos.entry) - owed))?;
             let size = notional(pos.base, price)?;
-            h.initial = checked(h.initial.checked_add(checked(size.checked_mul(initial_margin_bps(slot)))? / BPS))?;
-            h.maintenance = checked(h.maintenance.checked_add(fee(size, slot.maintenance_margin_bps)?))?;
+            h.initial = checked(
+                h.initial
+                    .checked_add(checked(size.checked_mul(initial_margin_bps(slot)))? / BPS),
+            )?;
+            h.maintenance = checked(
+                h.maintenance
+                    .checked_add(fee(size, slot.maintenance_margin_bps)?),
+            )?;
             h.stale |= now > slot.publish_time.saturating_add(MAX_PRICE_AGE);
         }
         if pos.book_epoch == slot.book_epoch {

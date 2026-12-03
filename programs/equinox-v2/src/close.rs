@@ -20,7 +20,10 @@ fn closable(user: &UserAccount, state: &Exchange) -> bool {
     user.collateral == 0
         && user.lp_shares == 0
         && user.flags & USER_DIRTY == 0
-        && user.positions.iter().all(|p| p.market == NO_MARKET || state.is_closed(p.market))
+        && user
+            .positions
+            .iter()
+            .all(|p| p.market == NO_MARKET || state.is_closed(p.market))
 }
 
 /// 28 `ReleaseAccount` (rollup): `[owner (s), exchange, user (w), receipt,
@@ -40,7 +43,13 @@ pub fn release_account(program_id: &Address, accounts: &[AccountView]) -> Progra
     if ckpt.in_progress != 0 {
         return Err(Error::CheckpointInProgress.into());
     }
-    let account = custody::load_user(program_id, &owner.address().to_bytes(), user, receipt, ticket)?;
+    let account = custody::load_user(
+        program_id,
+        &owner.address().to_bytes(),
+        user,
+        receipt,
+        ticket,
+    )?;
     if !closable(account, state) {
         return Err(Error::AccountNotEmpty.into());
     }
@@ -61,7 +70,9 @@ pub fn release_account(program_id: &Address, accounts: &[AccountView]) -> Progra
 /// rollup are paid back to the owner's token account; then all three
 /// accounts close to the owner.
 pub fn close_account(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [owner, exchange, receipt_view, user_view, ticket_view, vault, vault_authority, owner_token, token_program, ..] = accounts else {
+    let [owner, exchange, receipt_view, user_view, ticket_view, vault, vault_authority, owner_token, token_program, ..] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     if !owner.is_signer() {
@@ -79,7 +90,10 @@ pub fn close_account(program_id: &Address, accounts: &[AccountView]) -> ProgramR
     {
         return Err(Error::AccountNotEmpty.into());
     }
-    let uncredited = receipt.deposited_total.checked_sub(user.credited_deposits).ok_or(Error::ArithmeticOverflow)?;
+    let uncredited = receipt
+        .deposited_total
+        .checked_sub(user.credited_deposits)
+        .ok_or(Error::ArithmeticOverflow)?;
     if uncredited > 0 {
         if state.pause & PAUSE_WITHDRAWALS != 0 {
             return Err(Error::Paused.into());
@@ -97,7 +111,8 @@ pub fn close_account(program_id: &Address, accounts: &[AccountView]) -> ProgramR
         receipt.paid_total += uncredited;
         let bump = [state.vault_authority_bump];
         let seeds = crate::seeds!(VAULT_AUTHORITY_SEED, &bump);
-        Transfer::<&AccountView>::new(vault, owner_token, vault_authority, uncredited).invoke_signed(&[Signer::from(&seeds)])?;
+        Transfer::<&AccountView>::new(vault, owner_token, vault_authority, uncredited)
+            .invoke_signed(&[Signer::from(&seeds)])?;
     }
     for view in [receipt_view, user_view, ticket_view] {
         crate::state::close_account(view, owner)?;
@@ -138,19 +153,29 @@ pub fn close_books(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
     {
         return Err(Error::MarketNotClosable.into());
     }
-    let books = rest.get(..2 * BOOK_PAGES_PER_SIDE + 1).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let books = rest
+        .get(..2 * BOOK_PAGES_PER_SIDE + 1)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let market_key = *market_view.address();
     let index = m.index.to_le_bytes();
     let mb = [m.bump];
     let market_seeds = crate::seeds!(MARKET_SEED, &index, &mb);
     for (i, view) in books.iter().enumerate() {
         let (kind, side, page) = if i < 2 * BOOK_PAGES_PER_SIDE {
-            (KIND_PAGE, (i / BOOK_PAGES_PER_SIDE) as u8, (i % BOOK_PAGES_PER_SIDE) as u8)
+            (
+                KIND_PAGE,
+                (i / BOOK_PAGES_PER_SIDE) as u8,
+                (i % BOOK_PAGES_PER_SIDE) as u8,
+            )
         } else {
             (KIND_RING, 0, 0)
         };
         let expected = if kind == KIND_PAGE {
-            Address::find_program_address(&[BOOK_SEED, market_key.as_ref(), &[side], &[page]], program_id).0
+            Address::find_program_address(
+                &[BOOK_SEED, market_key.as_ref(), &[side], &[page]],
+                program_id,
+            )
+            .0
         } else {
             Address::find_program_address(&[RING_SEED, market_key.as_ref()], program_id).0
         };
@@ -161,17 +186,29 @@ pub fn close_books(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
             continue;
         }
         if m.book_kind == BOOK_EPHEMERAL {
-            magicblock::close_ephemeral(market_view, view, magic_vault, &Signer::from(&market_seeds))?;
+            magicblock::close_ephemeral(
+                market_view,
+                view,
+                magic_vault,
+                &Signer::from(&market_seeds),
+            )?;
         } else {
             crate::state::close_account(view, admin)?;
         }
     }
-    let next = m.book_epoch.checked_add(1).ok_or(Error::ArithmeticOverflow)?;
+    let next = m
+        .book_epoch
+        .checked_add(1)
+        .ok_or(Error::ArithmeticOverflow)?;
     m.book_epoch = next.max(u32::try_from(now()?).map_err(|_| Error::ArithmeticOverflow)?);
     m.mode = MODE_CLOSING;
     market::sync_slot(m, &mut board.slots[m.index as usize]);
     if state.rollup() {
-        let commit = Commit::parse(&rest[2 * BOOK_PAGES_PER_SIDE + 1..], checkpoint, &state.validator)?;
+        let commit = Commit::parse(
+            &rest[2 * BOOK_PAGES_PER_SIDE + 1..],
+            checkpoint,
+            &state.validator,
+        )?;
         let bump = [ckpt.bump];
         let seeds = crate::seeds!(CHECKPOINT_SEED, &bump);
         commit.commit_and_undelegate(market_view, None, &Signer::from(&seeds))?;
@@ -205,7 +242,8 @@ mod tests {
     #[test]
     fn only_a_flat_empty_clean_account_is_closable() {
         // SAFETY: both are plain repr(C) integers and arrays.
-        let (mut state, mut empty): (Exchange, UserAccount) = unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        let (mut state, mut empty): (Exchange, UserAccount) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
         empty.positions = [Position::EMPTY; MAX_POSITIONS];
         assert!(closable(&empty, &state));
         let mut held = empty;
@@ -213,7 +251,11 @@ mod tests {
         assert!(!closable(&held, &state));
         state.closed_markets = 1 << 2;
         assert!(closable(&held, &state));
-        let changes: [fn(&mut UserAccount); 3] = [|u| u.collateral = 1, |u| u.lp_shares = 1, |u| u.flags = USER_DIRTY];
+        let changes: [fn(&mut UserAccount); 3] = [
+            |u| u.collateral = 1,
+            |u| u.lp_shares = 1,
+            |u| u.flags = USER_DIRTY,
+        ];
         for change in changes {
             let mut user = empty;
             change(&mut user);

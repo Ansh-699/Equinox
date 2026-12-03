@@ -49,7 +49,11 @@ pub const FUND_LP_VAULT: u8 = 1;
 
 /// The owner key of a fund's user account.
 pub fn fund_owner(kind: u8, program_id: &Address) -> Address {
-    let seed = if kind == FUND_INSURANCE { INSURANCE_SEED } else { LP_VAULT_SEED };
+    let seed = if kind == FUND_INSURANCE {
+        INSURANCE_SEED
+    } else {
+        LP_VAULT_SEED
+    };
     Address::find_program_address(&[seed], program_id).0
 }
 
@@ -567,7 +571,10 @@ pub fn exchange_address(program_id: &Address) -> (Address, u8) {
     Address::find_program_address(&[EXCHANGE_SEED], program_id)
 }
 
-pub fn load_exchange<'a>(view: &'a AccountView, program_id: &Address) -> Result<&'a Exchange, ProgramError> {
+pub fn load_exchange<'a>(
+    view: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a Exchange, ProgramError> {
     load::<Exchange, 1>(view, &[EXCHANGE_SEED], program_id, false)
 }
 
@@ -634,21 +641,43 @@ pub fn create_pda(
     let rent = Rent::get()?.try_minimum_balance(space)?;
     let current = account.lamports();
     if current == 0 {
-        return CreateAccount { from: payer, to: account, lamports: rent, space: space as u64, owner: program_id }
-            .invoke_signed(signer);
+        return CreateAccount {
+            from: payer,
+            to: account,
+            lamports: rent,
+            space: space as u64,
+            owner: program_id,
+        }
+        .invoke_signed(signer);
     }
     if rent > current {
-        Transfer { from: payer, to: account, lamports: rent - current }.invoke()?;
+        Transfer {
+            from: payer,
+            to: account,
+            lamports: rent - current,
+        }
+        .invoke()?;
     }
-    Allocate { account, space: space as u64 }.invoke_signed(signer)?;
-    Assign { account, owner: program_id }.invoke_signed(signer)
+    Allocate {
+        account,
+        space: space as u64,
+    }
+    .invoke_signed(signer)?;
+    Assign {
+        account,
+        owner: program_id,
+    }
+    .invoke_signed(signer)
 }
 
 /// Closes a program account: its lamports go to `destination` and its data
 /// is dropped.
 pub fn close_account(account: &AccountView, destination: &AccountView) -> ProgramResult {
     let (mut account, mut destination) = (account.clone(), destination.clone());
-    let lamports = destination.lamports().checked_add(account.lamports()).ok_or(Error::ArithmeticOverflow)?;
+    let lamports = destination
+        .lamports()
+        .checked_add(account.lamports())
+        .ok_or(Error::ArithmeticOverflow)?;
     destination.set_lamports(lamports);
     account.set_lamports(0);
     account.close()

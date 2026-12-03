@@ -83,7 +83,9 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
     if m.events_pushed != m.events_consumed {
         return Err(Error::EventsPending.into());
     }
-    let pages = rest.get(..2 * BOOK_PAGES_PER_SIDE).ok_or(ProgramError::NotEnoughAccountKeys)?;
+    let pages = rest
+        .get(..2 * BOOK_PAGES_PER_SIDE)
+        .ok_or(ProgramError::NotEnoughAccountKeys)?;
     let market_key = *market_view.address();
     let ring = load_ring(ring_view, program_id, &market_key, m)?;
     check_pages(pages, program_id, &market_key, m)?;
@@ -96,20 +98,34 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
     if owner == me || owner == insurance_owner {
         return Err(Error::InvalidAccount.into());
     }
-    let target = custody::load_user(program_id, &owner, target_view, target_receipt, target_ticket)?;
+    let target = custody::load_user(
+        program_id,
+        &owner,
+        target_view,
+        target_receipt,
+        target_ticket,
+    )?;
     let rewarded = load_mut::<UserAccount, 2>(liquidator_view, &[USER_SEED, &me], program_id)?;
-    let insurance = load_mut::<UserAccount, 2>(insurance_view, &[USER_SEED, &insurance_owner], program_id)?;
+    let insurance =
+        load_mut::<UserAccount, 2>(insurance_view, &[USER_SEED, &insurance_owner], program_id)?;
     let mut vault = match rest.get(2 * BOOK_PAGES_PER_SIDE) {
         // The vault cannot back its own liquidation.
         Some(_) if owner == lp_owner => return Err(Error::InvalidAccount.into()),
-        Some(view) => Some(load_mut::<UserAccount, 2>(view, &[USER_SEED, &lp_owner], program_id)?),
+        Some(view) => Some(load_mut::<UserAccount, 2>(
+            view,
+            &[USER_SEED, &lp_owner],
+            program_id,
+        )?),
         None => None,
     };
     let slot = *risk::price_slot(board, m.index)?;
     let now = now()?;
     let mut acted = false;
 
-    if let Some(i) = target.slot(m.index).filter(|&i| target.positions[i].base != 0) {
+    if let Some(i) = target
+        .slot(m.index)
+        .filter(|&i| target.positions[i].base != 0)
+    {
         let (best_bid, best_ask) = funding::best_prices(pages)?;
         let trigger = funding::reference_price(slot.price, best_bid, best_ask, m.last_trade_price);
         let health = risk::health_at(target, board, now, Some((m.index, trigger)))?;
@@ -126,37 +142,78 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
             let (orders, reserve, lots) = BookSide::new(side_pages)?.remove_owner(&owner)?;
             if orders > 0 {
                 mark_dirty(pos, m)?;
-                pos.reserved_margin = pos.reserved_margin.checked_sub(reserve as i64).ok_or(Error::ArithmeticOverflow)?;
-                pos.open_orders = pos.open_orders.checked_sub(orders).ok_or(Error::ArithmeticOverflow)?;
-                pos.open_lots = pos.open_lots.checked_sub(lots).ok_or(Error::ArithmeticOverflow)?;
+                pos.reserved_margin = pos
+                    .reserved_margin
+                    .checked_sub(reserve as i64)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                pos.open_orders = pos
+                    .open_orders
+                    .checked_sub(orders)
+                    .ok_or(Error::ArithmeticOverflow)?;
+                pos.open_lots = pos
+                    .open_lots
+                    .checked_sub(lots)
+                    .ok_or(Error::ArithmeticOverflow)?;
             }
         }
 
         let quantity = (pos.base.unsigned_abs() / 2).max(1);
         let side = if pos.base > 0 { ASK } else { BID };
         let band = band(slot.price, m.maintenance_margin_bps);
-        let limit = if side == ASK { slot.price - band } else { slot.price + band };
-        let opposite = BookSide::new(if side == ASK { bids } else { &asks[..BOOK_PAGES_PER_SIDE] })?;
+        let limit = if side == ASK {
+            slot.price - band
+        } else {
+            slot.price + band
+        };
+        let opposite = BookSide::new(if side == ASK {
+            bids
+        } else {
+            &asks[..BOOK_PAGES_PER_SIDE]
+        })?;
         let mut remaining = quantity;
         let mut fills = 0;
         while remaining > 0 && fills < MAX_FILLS {
-            let Some((handle, maker)) = opposite.best()? else { break };
+            let Some((handle, maker)) = opposite.best()? else {
+                break;
+            };
             if (side == ASK && maker.price < limit) || (side == BID && maker.price > limit) {
                 break;
             }
             let fill = remaining.min(maker.quantity);
-            trade::take(&opposite, handle, maker, fill, side, ring, m, pos, &mut collateral, state.taker_fee_bps)?;
+            trade::take(
+                &opposite,
+                handle,
+                maker,
+                fill,
+                side,
+                ring,
+                m,
+                pos,
+                &mut collateral,
+                state.taker_fee_bps,
+            )?;
             remaining -= fill;
             fills += 1;
         }
         if let (true, Some(vault)) = (remaining > 0, vault.as_deref_mut()) {
             let price = backstop_price(slot.price, band, m.tick_size as i64, side);
-            let signed = if side == BID { remaining as i64 } else { -(remaining as i64) };
+            let signed = if side == BID {
+                remaining as i64
+            } else {
+                -(remaining as i64)
+            };
             trade::settle(pos, &mut collateral, m, signed, price, state.taker_fee_bps)?;
             let v = vault.slot_or_open(m.index, m.book_epoch)?;
             let mut vault_collateral = vault.collateral;
             void_old_epoch(&mut vault.positions[v], m)?;
-            trade::settle(&mut vault.positions[v], &mut vault_collateral, m, -signed, price, state.maker_fee_bps)?;
+            trade::settle(
+                &mut vault.positions[v],
+                &mut vault_collateral,
+                m,
+                -signed,
+                price,
+                state.maker_fee_bps,
+            )?;
             vault.collateral = vault_collateral;
             let health = risk::health(vault, board, now)?;
             if health.stale || health.equity < health.initial {
@@ -171,7 +228,13 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
         target.collateral = collateral;
 
         let left = risk::health(target, board, now)?.equity.max(0);
-        let fee = risk::to_i64(risk::fee(risk::notional(closed as i64, slot.price)?, LIQUIDATION_FEE_BPS)?.min(left))?;
+        let fee = risk::to_i64(
+            risk::fee(
+                risk::notional(closed as i64, slot.price)?,
+                LIQUIDATION_FEE_BPS,
+            )?
+            .min(left),
+        )?;
         if fee > 0 {
             let reward = fee / 2;
             shift(target, rewarded, i128::from(reward))?;
@@ -193,7 +256,11 @@ pub fn liquidate(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
         }
         if let (true, Some(vault)) = (debt > from_insurance, vault) {
             let health = risk::health(vault, board, now)?;
-            let from_vault = if health.stale { 0 } else { (debt - from_insurance).min(health.free(vault.collateral)) };
+            let from_vault = if health.stale {
+                0
+            } else {
+                (debt - from_insurance).min(health.free(vault.collateral))
+            };
             if from_vault > 0 {
                 shift(vault, target, from_vault)?;
                 mark_user_dirty(vault, ckpt)?;
