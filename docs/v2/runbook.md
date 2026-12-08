@@ -253,3 +253,33 @@ node scripts/v2/local-e2e.mjs --send --out /tmp/equinox-v2-e2e.json
 trades, checkpoints and withdraws, and writes every step's latency and fee.
 The ephemeral validator needs several GB of free disk at start-up (cost.md
 explains the failed attempt on the dev machine).
+
+## Trading app (`/v2`)
+
+`app/v2/page.tsx` renders `features/v2/v2-terminal.tsx`: live book and account
+from the rollup (1 s) and L1 (4 s), signed with the wallet the app already
+uses. Endpoints and markets are in `features/v2/config.ts`.
+
+- Orders and deposits are on everywhere except production builds. Set
+  `NEXT_PUBLIC_EQV2_WRITES=true` at build time to enable them there.
+- Margin estimates mirror `risk::initial_margin_bps`: the market rate, or
+  1 / leverage, where leverage shrinks as the index confidence widens (up to
+  1x at 1% of the price). Wide confidence therefore needs more free collateral.
+- Test funds: `node scripts/v2/fund-wallet.mjs --to <address> --sol 0.05 --usdc 1000 --send`.
+- Liquidity: `node scripts/v2/quote-bot.mjs --keypair ~/.config/solana/eqv2-alice.json --send`
+  keeps a post-only bid and ask (`--notional` dollars each, `--spread-bps`) on every market.
+
+### Browser test
+
+Opt-in, runs against live devnet. Needs keeper-v2, the quote bot and the
+operator keys above. Build or run the app with
+`NEXT_PUBLIC_E2E_TEST_MODE=1 NEXT_PUBLIC_EQV2_WRITES=true` (use `next dev`;
+the test-mode session bypass is off in production builds), then:
+
+```sh
+EQV2_APP_URL=http://127.0.0.1:4173 npx playwright test -c playwright.v2.config.ts
+```
+
+It uses test wallet 3, because wallets 0 to 2 become durable-nonce accounts in
+the v1 specs and a nonce account cannot pay the System transfer that opens an
+account.
