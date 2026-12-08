@@ -72,7 +72,7 @@ test("opens a trading account and deposits", async ({ page }) => {
   await page.getByLabel("Deposit (L1)").fill("200");
   await page.getByRole("button", { name: "Deposit", exact: true }).click();
   await expectLatestTransaction(page, /Deposit 200 USDC/);
-  await expect(page.locator('[data-stat="Deposited, not credited yet"], [data-stat="Free to trade or withdraw"]').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-stat="Deposit pending"], [data-stat="Available"]').first()).toBeVisible({ timeout: 30_000 });
 });
 
 test("buys against the book, then closes the position", async ({ page }) => {
@@ -138,9 +138,9 @@ test("one-click trading places and cancels without asking the wallet", async ({ 
 
 test("withdraws and is paid on L1", async ({ page }) => {
   await signIn(page);
-  const before = await dollars(page, "Withdrawn so far");
+  const before = await dollars(page, "Withdrawn");
   await page.getByLabel(/^Withdraw/).fill("25");
   await page.getByRole("button", { name: "Withdraw", exact: true }).click();
   await expectLatestTransaction(page, /Withdraw 25 USDC/);
-  await expect.poll(() => dollars(page, "Withdrawn so far"), { timeout: 120_000, intervals: [2_000] }).toBeGreaterThanOrEqual(before + 25);
+  await expect.poll(() => dollars(page, "Withdrawn"), { timeout: 120_000, intervals: [2_000] }).toBeGreaterThanOrEqual(before + 25);
 });

@@ -148,8 +148,11 @@ export async function execute(rpc: Rpc, wallet: WalletBoundary & { address: stri
   const unsigned = await buildTransaction(rpc, wallet.address, instructions);
   const signed = await wallet.signTransaction(unsigned, "solana:devnet");
   const started = performance.now();
-  const signature = await rpc.sendTransaction(toBase64(signed) as never, { encoding: "base64", skipPreflight: true }).send();
+  const wire = toBase64(signed) as never;
+  const signature = await rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send();
   for (let i = 0; i < 300; i++) {
+    // Devnet RPCs sometimes accept a transaction and never forward it; the same bytes are safe to send again.
+    if (i % 20 === 19) void rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send().catch(() => undefined);
     const { value } = await rpc.getSignatureStatuses([signature]).send();
     const status = value[0];
     if (status?.err) throw new TxFailure(await failureOf(rpc, signature, status.err), signature);

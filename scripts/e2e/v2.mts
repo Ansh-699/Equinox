@@ -42,10 +42,10 @@ try {
     step(`faucet: ${message}`);
     if (!message.startsWith("Sent")) throw new Error(message);
   }
-  for (const deadline = Date.now() + 60_000; (await dollars("Wallet test USDC").catch(() => 0)) < 1000; await page.waitForTimeout(500)) {
+  for (const deadline = Date.now() + 60_000; (await dollars("Wallet USDC").catch(() => 0)) < 1000; await page.waitForTimeout(500)) {
     if (Date.now() > deadline) throw new Error("test USDC never showed up in the wallet");
   }
-  step(`wallet: ${await stat("Wallet SOL").innerText()}, ${await stat("Wallet test USDC").innerText()} (prompts so far: ${prompts.length})`);
+  step(`wallet: ${await stat("Wallet SOL").innerText()}, ${await stat("Wallet USDC").innerText()} (prompts so far: ${prompts.length})`);
 
   await page.getByRole("button", { name: "Open trading account" }).click();
   await landed(/Open trading account/);
@@ -83,14 +83,14 @@ try {
   await page.getByTestId("session-control").getByRole("button", { name: "End" }).click();
   await landed(/End one-click trading/);
 
-  const paidBefore = await dollars("Withdrawn so far");
+  const paidBefore = await dollars("Withdrawn");
   await page.getByLabel(/^Withdraw/).fill("25");
   await page.getByRole("button", { name: "Withdraw", exact: true }).click();
   await landed(/Withdraw 25 USDC/);
-  for (const deadline = Date.now() + 120_000; (await dollars("Withdrawn so far")) < paidBefore + 25; await page.waitForTimeout(1_000)) {
+  for (const deadline = Date.now() + 120_000; (await dollars("Withdrawn")) < paidBefore + 25; await page.waitForTimeout(1_000)) {
     if (Date.now() > deadline) throw new Error("the withdrawal was not paid on L1 within 2 minutes");
   }
-  step(`withdrawal paid on L1; wallet now ${await stat("Wallet test USDC").innerText()}, ${(await L1.getBalance(wallet.publicKey)) / 1e9} SOL`);
+  step(`withdrawal paid on L1; wallet now ${await stat("Wallet USDC").innerText()}, ${(await L1.getBalance(wallet.publicKey)) / 1e9} SOL`);
   step(`PASS: ${prompts.length} wallet prompts in all (${prompts.join(", ")})`);
 } catch (error) {
   exitCode = 1;
