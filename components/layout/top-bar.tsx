@@ -20,7 +20,7 @@ export function openWalletDrawer() {
   window.dispatchEvent(new Event(OPEN_WALLET_EVENT));
 }
 
-export type ActiveSection = "trade" | "launch" | "pre-ipo" | "portfolio" | "activity" | "settings" | "diagnostics";
+export type ActiveSection = "trade" | "v2" | "launch" | "pre-ipo" | "portfolio" | "activity" | "settings" | "diagnostics";
 
 type AuthDisplayBranch = "signed_in" | "choose_wallet" | "signed_out";
 
@@ -32,6 +32,8 @@ function branchFor(auth: AppAuth): AuthDisplayBranch {
 
 const NAV = [
   { id: "trade", href: "/trade", label: "Trade" },
+  // The v2 exchange: one vault, cross margin, rollup-only book (features/v2).
+  { id: "v2", href: "/v2", label: "Trade v2" },
   { id: "launch", href: "/launch", label: "Launch" },
   { id: "pre-ipo", href: "/pre-ipo", label: "Pre-IPO" },
 ] as const satisfies readonly { id: ActiveSection; href: string; label: string }[];

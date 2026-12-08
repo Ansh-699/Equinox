@@ -62,7 +62,7 @@ export function V2Terminal() {
 
   return (
     <div className="min-h-screen bg-[var(--t-bg)] text-[var(--t-text)]">
-      <TopBar active="trade" auth={auth} />
+      <TopBar active="v2" auth={auth} />
       <main className="mx-auto grid max-w-[1280px] gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex min-w-0 flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--t-text-2)]">
