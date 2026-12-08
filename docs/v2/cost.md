@@ -12,7 +12,7 @@ header, devnet 2,575.
 
 | | Before (v1) | After (v2) | Source |
 | --- | --- | --- | --- |
-| Program deposit | 1.2964 (255,032 B) | **0.9150** (179,952 B) | before: `docs/research/mainnet-cost-teardown.md` on the index lane, d5dc698; after: measured binary, rent RPC |
+| Program deposit | 1.2964 (255,032 B) | **0.9176** (180,448 B) | before: `docs/research/mainnet-cost-teardown.md` on the index lane, d5dc698; after: measured binary, rent RPC |
 | Accounts per market on L1 | 27 | **1** (`Market`, 256 B) | account lists |
 | Market rent on L1 | 0.3849 | **0.0020** | before: same research doc; after: rent RPC |
 | Book accounts per market | on L1, inside the 27 | 9 ephemeral, rollup only | design |
@@ -20,7 +20,7 @@ header, devnet 2,575.
 | Delegations per market | 27 | **1** | account lists |
 | Delegation deposit per market | 0.06 to 0.09, not refunded | about 0.0025, not refunded | per-account figure measured on v1 (0.0023 to 0.0028); unmeasured on v2 |
 | Commits per checkpoint | 27 per market | 2 + markets + changed users | design; see below |
-| Commit fees per day | 0.118 per market, measured on v1 at one checkpoint per 30 min | unmeasured; formula below | |
+| Commit fees per day | 0.118 per market, measured on v1 at one checkpoint per 30 min | commits sponsored so far, 6,000 lamports per withdrawal action (measured on devnet); formula below | |
 | Can a market be closed for its rent? | only after the teardown opcodes (68 to 72) | yes: `CloseBooks` + `CloseMarket` | |
 
 ## One-off setup (mainnet, rent RPC)
@@ -60,6 +60,27 @@ cycles. The pinned `magicblock-delegation-program-api` crate still carries a
 100,000-lamport constant; the validator does not charge that. v2's
 `Checkpoint` PDA is the fee payer.
 
+**The fee payer must hold lamports in the rollup.** `InitSingletons` leaves
+the `Checkpoint` PDA with exactly its rent there (535,600 lamports on
+devnet), and the rollup refuses any charge that would take it below that
+(`InsufficientFundsForRent` on the payer's account index). The first
+`RequestWithdrawal` on devnet hit exactly this. `scripts/v2/fund-payer.mjs`
+tops the payer up through the ephemeral SPL token program on L1; 0.02 SOL
+landed in the rollup 911 ms after the L1 transaction confirmed.
+
+Measured on devnet on Dec 8 2026 (validator `MAS1Dt9q...`), payer balance
+read before and after:
+
+| Event | Payer balance change | Fee vault change |
+| --- | --- | --- |
+| one `RequestWithdrawal` (commit of the ticket + one post-commit action) | -6,000 lamports | +6,000 |
+| a full checkpoint (begin, 2 changed users, finish) | 0 | 0 |
+
+So at this stage the commits were sponsored (nothing charged) and the 6,000
+lamports are the post-commit action. Whether the 1,000,000-lamport charge
+per committed account starts after a fixed number of commits is still
+**unmeasured on v2**: the devnet run made well under 25 commits per account.
+
 A checkpoint commits the board, the `Checkpoint`, every open market and
 every account that changed since the last one. A withdrawal commits the
 ticket once and runs one post-commit action. keeper-v2 starts a checkpoint
@@ -71,7 +92,7 @@ Commit fee per day, at 0.001 SOL per committed account:
 
 ```
 (2 + markets + changed users per checkpoint) * checkpoints per day * 0.001 SOL
-+ withdrawals per day * 0.001 SOL (+ the action's fee, unmeasured)
++ withdrawals per day * (0.001 SOL commit + 0.000006 SOL action)
 ```
 
 | Cadence while busy | 1 market, 10 active users | 4 markets, 50 active users |
@@ -109,20 +130,49 @@ Rollup mode adds the delegation and commit CPIs, which LiteSVM does not run.
 | ReleaseAccount / CloseAccount | 1,621 / 3,918 |
 | CloseBooks / CloseMarket | 26,272 / 597 |
 
-## Latency and fees on a real rollup: unmeasured
+## Latency and fees on the real devnet rollup (measured)
 
-* `scripts/v2/local-e2e.mjs` runs the whole flow on a local base validator
-  plus a local MagicBlock ephemeral validator and records each step's
-  latency and fee. It did not run here: ephemeral-validator 2.0.3
-  (installed, `@magicblock-labs/ephemeral-validator`) exits with
-  `LedgerAppender ... Disk quota exceeded` (exit 3) at start-up, because it
-  needs more than the roughly 4 GB left under this machine's 6,272 MiB
-  per-user `/tmp` quota, and its burst also killed the base validator's
-  RocksDB. The root disk had 2.8 GB free and `/dev/shm` is RAM with swap
-  already full, so neither was used. Smaller `[engine.ledger] size-limit`
-  and `[engine.blockstore] superblock` settings did not help. On a machine
-  with about 8 GB free it should run as written (runbook, "Local rollup").
-* For scale only: from this machine the median `getSlot` round trip was
-  0.238 s to `devnet-as.magicblock.app` and 0.229 s to
-  `api.devnet.solana.com` (5 calls each, 2026-12-03). That is network
-  distance, not transaction latency.
+`scripts/v2/devnet-e2e.mjs` against the live exchange (program
+`CyMyBKkj...`, rollup `devnet-as.magicblock.app`, validator `MAS1Dt9q...`),
+two runs on Dec 8 2026 from this machine, L1 through `rpc.magicblock.app`.
+Latency is send-to-confirmed. keeper-v2 ran alongside.
+
+| Step | Where | Latency | Fee |
+| --- | --- | --- | --- |
+| OpenAccount (delegates 2 accounts) | L1 | 0.88 s | 5,000 |
+| Account usable in the rollup after OpenAccount | ER | 0.08 to 0.27 s | |
+| Deposit | L1 | 0.90 to 1.13 s | 5,000 |
+| PlaceOrder, rests | ER | 0.17 to 0.53 s | 0 |
+| PlaceOrder, fills | ER | 0.16 to 0.22 s | 0 |
+| Maker's side of a fill (ConsumeEvents by keeper-v2) | ER | 2.7 to 3.8 s | 0 |
+| RequestWithdrawal (commit + action) | ER | 0.15 to 0.16 s | 0 |
+| Payout visible on L1 after the request | L1 | 1.1 to 1.5 s | 6,000 charged to the fee payer in the rollup |
+| CreateBook, one page (rollup only) | ER | 0.17 to 0.22 s | 0 |
+| ListMarket (delegates the market) | L1 | 1.1 to 1.2 s | 5,000 |
+
+Everything in the rollup costs the user nothing. The taker's fill is
+immediate; the maker's side waits for the next ConsumeEvents (the keeper's
+tick, one second here), which is why it is the slowest rollup step.
+
+## Spikes (devnet, Dec 8 2026)
+
+* **(b) A failed post-commit action does not revert its commit.** Bob closed
+  his L1 token account, requested a withdrawal, and the ticket still landed
+  on L1 1.77 s later with the debit in place. Recovery as designed: recreate
+  the token account and send `PayWithdrawal` (anyone can; it paid, 1,219 ms).
+* **(a) Ephemeral books.** 4 markets x 8 pages + ring, 36 accounts of 10,184
+  and 9,920 bytes, created in the rollup at 177 ms each with fee 0. The first
+  recheck 0.1 h later found them all present and, on the market that
+  traded, only the pages whose orders moved had changed. The 24 h recheck and
+  the rollup-restart recheck are still to do
+  (`spike-ephemeral.mjs --check --state ~/eqv2-books.json`).
+
+## Local rollup: not run
+
+`scripts/v2/local-e2e.mjs` is the same flow on a local base validator plus a
+local MagicBlock ephemeral validator. It did not run here: ephemeral-validator
+2.0.3 (`@magicblock-labs/ephemeral-validator`) exits with
+`LedgerAppender ... Disk quota exceeded` (exit 3) at start-up, because it
+needs more than the roughly 4 GB left under this machine's 6,272 MiB
+per-user `/tmp` quota, and its burst also killed the base validator's
+RocksDB. The devnet run above covers the same steps on the real validator.

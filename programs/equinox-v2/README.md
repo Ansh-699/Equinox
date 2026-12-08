@@ -20,6 +20,7 @@ cargo build-sbf --manifest-path programs/equinox-v2/Cargo.toml \
 cargo test -p equinox-v2 --lib --test encodings                 # host tests
 cargo test -p equinox-v2 --features runtime-tests               # LiteSVM, needs the .so
 cargo test -p equinox-v2 --features runtime-tests --test runtime_cu -- --nocapture  # prints the CU table
+DLP_SO=path/to/dlp.so cargo test -p equinox-v2 --features runtime-tests --test runtime_rollup  # rollup-mode delegation against the real delegation program
 ```
 
 The program id comes from `build.rs`: `EQUINOX_V2_PROGRAM_ID` (base58) if

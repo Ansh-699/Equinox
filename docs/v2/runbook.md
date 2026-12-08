@@ -45,9 +45,26 @@ This sends `InitExchange`, `InitSingletons` (creates and delegates the
 checkpoint and the price board), `SetRoles`, and `OpenFund` for insurance
 and the LP vault. The LP strategy is set later with `SetLpConfig`.
 
+The script can be run again after a failure: every step whose account
+already exists is skipped. The public devnet RPC rate-limits (HTTP 429) a
+burst like this; `--l1 https://rpc.magicblock.app/devnet` did not.
+
+**Then fund the commit fee payer.** The `Checkpoint` PDA pays for commits
+and starts with only its rent in the rollup, so the first charge (a
+withdrawal's 6,000-lamport action fee, later the per-commit fee) is refused
+with `InsufficientFundsForRent`:
+
+```sh
+node scripts/v2/fund-payer.mjs --l1 devnet --sol 0.05 --send
+```
+
+Watch the payer's rollup balance (cost.md, "Running cost: commits") and top
+it up before it nears its rent plus a day's fees.
+
 ## List a market
 
-1. Describe it in a JSON file like `scripts/v2/markets.example.json`
+1. Describe it in a JSON file like `scripts/v2/markets.example.json` (the four
+   devnet markets are in `markets.devnet.json`)
    (`index`, `symbol`, `tick`, `lot`, `imrBps`, `mmrBps`, `maxLeverage`,
    `maxOpenInterest`; `0` means no cap).
 2. Create it on L1 (it is delegated in the same transaction):
@@ -206,8 +223,19 @@ node scripts/v2/spike-failed-action.mjs --mint <mint> --amount 1000000 \
   --keypair <trader keypair> --validator <identity> [--sink <token account>] --send
 ```
 
-It prints whether the commit landed although the payout failed. Then
-recreate the token account and send `pay-withdrawal.mjs`.
+It prints whether the commit landed although the payout failed (on devnet it
+did land, 1.8 s later: the debit stands). Then recreate the token account and
+send `pay-withdrawal.mjs`; that recovery worked.
+
+An end-to-end run on devnet, with keeper-v2 running and the payer funded:
+
+```sh
+node scripts/v2/devnet-e2e.mjs --send --l1 https://rpc.magicblock.app/devnet
+```
+
+It needs the keypairs `eqv2-mint-authority`, `eqv2-alice` and `eqv2-bob`
+under `~/.config/solana`, tops up their SOL and test USDC itself, trades one
+market and withdraws, and writes each step's latency to `--out`.
 
 ## Local rollup
 
