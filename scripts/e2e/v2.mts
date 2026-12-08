@@ -28,7 +28,7 @@ async function landed(label: RegExp) {
 let exitCode = 0;
 try {
   if (process.env.FUND === "script") {
-    execFileSync("node", ["scripts/v2/fund-wallet.mjs", "--to", wallet.publicKey.toBase58(), "--sol", "0.05", "--usdc", "1000", "--l1", "https://rpc.magicblock.app/devnet", "--send"], { stdio: "ignore" });
+    execFileSync("node", ["scripts/v2/fund-wallet.mjs", "--to", wallet.publicKey.toBase58(), "--sol", "0.02", "--usdc", "1000", "--l1", "https://rpc.magicblock.app/devnet", "--send"], { stdio: "ignore" });
     step("funded by script");
   }
   await connect();
