@@ -265,6 +265,17 @@ uses. Endpoints and markets are in `features/v2/config.ts`.
 - Margin estimates mirror `risk::initial_margin_bps`: the market rate, or
   1 / leverage, where leverage shrinks as the index confidence widens (up to
   1x at 1% of the price). Wide confidence therefore needs more free collateral.
+- In-app faucet: `POST /v1/faucet` on the market API with `"program": "v2"`
+  mints 1,000 v2 test USDC once a day per wallet (claims are counted apart from
+  v1 as `v2:<wallet>`), plus 0.05 SOL to wallets under 0.02 SOL while the
+  faucet key holds more than 0.2 SOL. To turn it on:
+  `npx wrangler secret put EQV2_FAUCET_KEYPAIR_JSON` (the
+  `eqv2-mint-authority` keypair, EEDijs5mSdfjwwtgpL3352V784SWv95JUNpwcevKo5h7;
+  fund it with SOL for token-account rent), deploy the worker, then build the
+  app with `NEXT_PUBLIC_EQV2_FAUCET=true` to show "Get test funds". Keep the
+  flag off until the worker is deployed: an older worker ignores `program` and
+  would send v1 USDC. Checked locally Dec 8 2026 against devnet: 1,000 USDC
+  landed, the second claim got 429.
 - Test funds: `node scripts/v2/fund-wallet.mjs --to <address> --sol 0.05 --usdc 1000 --send`.
 - One-click trading (`features/v2/session.ts`): Enable sends OpenSession on L1
   (one wallet prompt, 24 h, place and cancel only). The key is generated

@@ -258,3 +258,44 @@ it("the cron leaves ingestion off unless INGESTION=on (it cannot finish in a Fre
   const ingest = await bindings.DB!.prepare("SELECT COUNT(*) AS n FROM operation_keys WHERE key LIKE 'ingest:%'").first<{ n: number }>();
   expect(ingest?.n).toBe(0);
 });
+
+{
+  const claim = async () => {
+    const { faucetClaimMessage } = await import("./faucet");
+    const pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const wallet = getBase58Decoder().decode(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer));
+    const message = faucetClaimMessage(wallet, Math.floor(Date.now() / 1000));
+    const signature = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)))));
+    return { wallet, body: (program?: string) => JSON.stringify({ wallet, message, signature, program }) };
+  };
+  const v2env = { ...bindings, ENVIRONMENT: "development", SOLANA_RPC_URL: "https://api.devnet.solana.com", EQV2_COLLATERAL_MINT: "3kzur2BVbXMj1oqaebi5bxEYX3VnC4AsT68er2tWSMZi", EQV2_FAUCET_KEYPAIR_JSON: JSON.stringify(Array(32).fill(7)) } as Env;
+
+  it("the v2 faucet is unavailable until its mint authority is configured", async () => {
+    const { body } = await claim();
+    const res = await route({ ...v2env, EQV2_FAUCET_KEYPAIR_JSON: undefined } as Env, "/v1/faucet", { method: "POST", body: body("v2") });
+    expect(res.status).toBe(503);
+  });
+
+  it("the v2 faucet refuses a non-devnet RPC", async () => {
+    const { body } = await claim();
+    const res = await route({ ...v2env, SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com" } as Env, "/v1/faucet", { method: "POST", body: body("v2") });
+    expect(res.status).toBe(503);
+  });
+
+  it("counts v2 claims apart from v1 claims", async () => {
+    const { wallet, body } = await claim();
+    await bindings.DB!.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?)").bind(`v2:${wallet}`, Date.now()).run();
+    expect((await route(v2env, "/v1/faucet", { method: "POST", body: body("v2") })).status).toBe(429);
+
+    const other = await claim();
+    await bindings.DB!.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?)").bind(other.wallet, Date.now()).run();
+    // A v1 claim today does not use up the v2 one: it gets past the claim check to the (stubbed, failing) RPC.
+    vi.stubGlobal("fetch", async () => { throw new Error("offline"); });
+    try {
+      const res = await route(v2env, "/v1/faucet", { method: "POST", body: other.body("v2") }).catch(() => null);
+      expect(res?.status).not.toBe(429);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+}

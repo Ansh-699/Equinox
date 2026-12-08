@@ -14,7 +14,7 @@ import { MarketIndexer } from './indexer-service';
 import { isWithdrawalDisplaySafe, reconcileMarketExecutionStatus } from './execution-status';
 import { PrivateSessionRepository, publishSeatProjection, seatsAffectedByEvent } from './private-sessions';
 import { classifyKeeperConfiguration, startKeeperRuntime } from './keeper-config';
-import { resolveKeeperSigning } from './keeper-signer';
+import { isDevnetOnlyEndpoint, resolveKeeperSigning, type KeeperSigningResolution } from './keeper-signer';
 import { deriveTradingSessionAddress, verifyPrivyToken, verifyTradingSession, type PrivyVerifier } from './relay-auth';
 import { LocalKeypairSigner } from './signer';
 import { relaySessionTransaction, validateSessionTransaction } from './session-relayer';
@@ -258,13 +258,27 @@ async function operatorMint(request: Request, env: Env): Promise<Response> {
   return json({ signature, status: outcome.status }, outcome.status === "confirmed" || outcome.status === "finalized" ? 200 : 502);
 }
 
+/** The faucet's mint and signer: v1 test USDC from the keeper, or with `program: "v2"` the
+ * equinox-v2 test USDC from its own mint authority (EQV2_FAUCET_KEYPAIR_JSON), claimed separately. */
+async function faucetSource(env: Env, program: unknown): Promise<{ mint: string; signer: KeeperSigningResolution["signer"]; claimKey: (wallet: string) => string } | null> {
+  if (program === "v2") {
+    if (!env.EQV2_COLLATERAL_MINT || !env.EQV2_FAUCET_KEYPAIR_JSON || !isDevnetOnlyEndpoint(env.SOLANA_RPC_URL)) return null;
+    const signer = new LocalKeypairSigner("eqv2:faucet", env.EQV2_FAUCET_KEYPAIR_JSON);
+    return { mint: env.EQV2_COLLATERAL_MINT, signer, claimKey: (wallet) => `v2:${wallet}` };
+  }
+  if (!deployment.collateralMint) return null;
+  const signing = await resolveKeeperSigning(env);
+  if (signing.state !== "signer-ready" || !signing.signer) return null;
+  return { mint: deployment.collateralMint, signer: signing.signer, claimKey: (wallet) => wallet };
+}
+
 /** POST /v1/faucet: Privy-authenticated, one claim per linked wallet per day. */
 async function claimFaucet(request: Request, env: Env): Promise<Response> {
   const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-  const body = await request.json().catch(() => null) as { wallet?: unknown; message?: unknown; signature?: unknown } | null;
+  const body = await request.json().catch(() => null) as { wallet?: unknown; message?: unknown; signature?: unknown; program?: unknown } | null;
   const wallet = typeof body?.wallet === "string" ? body.wallet : "";
   if (!wallet) return json({ error: "sign in first" }, 401);
-  if (!env.SOLANA_RPC_URL || !env.DB || !deployment.collateralMint) return json({ error: "faucet unavailable" }, 503);
+  if (!env.SOLANA_RPC_URL || !env.DB) return json({ error: "faucet unavailable" }, 503);
   // Either a Privy session for this wallet, or a fresh wallet-signed claim.
   if (typeof body?.message === "string" && typeof body?.signature === "string") {
     if (!await verifyFaucetSignature(wallet, body.message, body.signature, Math.floor(Date.now() / 1000))) return json({ error: "invalid wallet signature" }, 401);
@@ -274,25 +288,27 @@ async function claimFaucet(request: Request, env: Env): Promise<Response> {
     const identity = await verifyPrivyToken(token, env.PRIVY_APP_ID, wallet, privyVerifier(env));
     if ("error" in identity) return json({ error: identity.error }, 401);
   }
-  const previous = await env.DB.prepare("SELECT claimed_at AS claimedAt FROM faucet_claims WHERE wallet = ?").bind(wallet).first<{ claimedAt: number }>();
+  const source = await faucetSource(env, body?.program);
+  if (!source?.signer) return json({ error: "faucet unavailable" }, 503);
+  const claimKey = source.claimKey(wallet);
+  const previous = await env.DB.prepare("SELECT claimed_at AS claimedAt FROM faucet_claims WHERE wallet = ?").bind(claimKey).first<{ claimedAt: number }>();
   if (previous && Date.now() - previous.claimedAt < CLAIM_INTERVAL_MS) {
     return json({ error: "already claimed today", retryAfterSeconds: Math.ceil((previous.claimedAt + CLAIM_INTERVAL_MS - Date.now()) / 1000) }, 429);
   }
-  const signing = await resolveKeeperSigning(env);
-  if (signing.state !== "signer-ready" || !signing.signer) return json({ error: "faucet signer unavailable" }, 503);
+  const signing = { signer: source.signer };
   const l1 = new SolanaL1Transport(env.SOLANA_RPC_URL);
   const keeper = getBase58Decoder().decode(await signing.signer.publicKey());
   const [balance, keeperBalance] = await Promise.all([wallet, keeper].map((key) => l1.call<{ value: number }>("getBalance", [key, { commitment: "confirmed" }])));
   // A faucet short on SOL still sends the test USDC rather than failing the whole claim.
   const sendSol = BigInt(balance.value) < SOL_TOP_UP_BELOW && BigInt(keeperBalance.value) > FAUCET_KEEPER_SOL_FLOOR;
   if (!sendSol && BigInt(balance.value) < SOL_TOP_UP_BELOW) console.warn("faucet keeper is low on SOL; sending USDC only", keeper);
-  const instructions = await faucetInstructions(keeper, wallet, deployment.collateralMint, sendSol);
+  const instructions = await faucetInstructions(keeper, wallet, source.mint, sendSol);
   const { value } = await l1.latestBlockhash("confirmed");
   const transaction = await signAndSerializeTransaction({ instructions, signer: signing.signer, recentBlockhash: value.blockhash, lastValidBlockHeight: BigInt(value.lastValidBlockHeight) });
   const signature = await l1.sendTransaction(transaction, { preflightCommitment: "confirmed" });
   const outcome = await l1.confirmTransaction(signature, { targetCommitment: "confirmed", lastValidBlockHeight: value.lastValidBlockHeight, timeoutMs: 30_000, pollIntervalMs: 500 });
   if (outcome.status !== "confirmed" && outcome.status !== "finalized") return json({ error: `faucet transfer ${outcome.status}`, signature }, 502);
-  await env.DB.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?) ON CONFLICT(wallet) DO UPDATE SET claimed_at = excluded.claimed_at").bind(wallet, Date.now()).run();
+  await env.DB.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?) ON CONFLICT(wallet) DO UPDATE SET claimed_at = excluded.claimed_at").bind(claimKey, Date.now()).run();
   return json({ signature, tokens: FAUCET_TOKENS.toString(), sol: sendSol });
 }
 

@@ -14,6 +14,8 @@ export const V2_CONFIG = {
   validator: process.env.NEXT_PUBLIC_EQV2_VALIDATOR ?? "MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57",
   /** Orders and withdrawals are off on the public site until this is "true". */
   writes: process.env.NEXT_PUBLIC_EQV2_WRITES === "true" || process.env.NODE_ENV !== "production",
+  /** Show "Get test funds"; needs the market API deployed with the v2 faucet (EQV2_FAUCET_KEYPAIR_JSON). */
+  faucet: process.env.NEXT_PUBLIC_EQV2_FAUCET === "true",
   /** With a 6-decimal collateral, a scale of 10,000 prices one share at 100 lots of a hundredth of a dollar each. */
   markets: [
     { index: 0, symbol: "OPENAI-PERP", name: "OpenAI", scale: 10_000 },

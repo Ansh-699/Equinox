@@ -5,15 +5,16 @@ export interface FaucetClaimResult { ok: boolean; message: string }
 
 /** Claims devnet test funds for `address`: vouched by a Privy session when
  * there is one, otherwise by a short wallet-signed claim. */
-export async function requestTestFunds(auth: Pick<AppAuth, "privyAuthenticated" | "getAccessToken" | "signMessage">, address: string): Promise<FaucetClaimResult> {
+/** `program: "v2"` claims the equinox-v2 test USDC instead, counted separately. */
+export async function requestTestFunds(auth: Pick<AppAuth, "privyAuthenticated" | "getAccessToken" | "signMessage">, address: string, program?: "v2"): Promise<FaucetClaimResult> {
   if (!publicMarketApiUrl) return { ok: false, message: "Faucet unavailable." };
   const token = auth.privyAuthenticated ? await auth.getAccessToken() : null;
-  let claim: Record<string, string> = { wallet: address };
+  let claim: Record<string, string> = program ? { wallet: address, program } : { wallet: address };
   if (!token) {
     try {
       const message = `Equinox devnet faucet\nwallet: ${address}\nissued: ${Math.floor(Date.now() / 1000)}`;
       const signature = await auth.signMessage(address, new TextEncoder().encode(message));
-      claim = { wallet: address, message, signature: btoa(String.fromCharCode(...signature)) };
+      claim = { ...claim, message, signature: btoa(String.fromCharCode(...signature)) };
     } catch (error) {
       return { ok: false, message: `No test funds sent: ${error instanceof Error ? error.message : String(error)}.` };
     }

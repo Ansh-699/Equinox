@@ -16,6 +16,7 @@ import {
 } from "./model";
 import { useActions, useBase, useRollup, type LogEntry } from "./use-v2";
 import { useSession } from "./session";
+import { requestTestFunds } from "@/lib/faucet-client";
 
 const SLIPPAGE_BPS = 100n;
 const LOW_SOL_LAMPORTS = 15_000_000n;
@@ -239,6 +240,23 @@ function TicketCard({ market, owner, status, signingReady, slot, tick, lot, asks
   );
 }
 
+function FaucetRow({ auth, owner }: { auth: ReturnType<typeof useAppAuth>; owner: string }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const claim = async () => {
+    setBusy(true);
+    const result = await requestTestFunds(auth, owner, "v2");
+    setMessage(result.message);
+    setBusy(false);
+  };
+  return (
+    <div className="flex items-center justify-between gap-2 border-b border-[var(--t-border)] px-4 py-2 text-[11.5px] text-[var(--t-text-2)]">
+      <span role="status">{message ?? "1,000 test USDC (and SOL for fees if you are low) once a day."}</span>
+      <button type="button" className={BUTTON_SECONDARY} disabled={busy} onClick={() => void claim()}>{busy ? "Sending…" : "Get test funds"}</button>
+    </div>
+  );
+}
+
 function AccountPanel({ auth, owner, signingReady, base, summary, hasRollupAccount, actions, writes, available }: {
   auth: ReturnType<typeof useAppAuth>; owner: string | null; signingReady: boolean; base: import("./chain").Base | null; summary: ReturnType<typeof accountSummary>;
   hasRollupAccount: boolean; actions: Actions; writes: boolean; available: bigint;
@@ -261,6 +279,7 @@ function AccountPanel({ auth, owner, signingReady, base, summary, hasRollupAccou
     <div>
       {stat("Wallet SOL", `${(Number(base.sol) / 1e9).toFixed(3)} SOL`)}
       {stat("Wallet test USDC", formatUsd(usd(base.usdc)))}
+      {V2_CONFIG.faucet && writes ? <FaucetRow auth={auth} owner={owner} /> : null}
       {!base.hasAccount ? (
         <div className="flex flex-col gap-2 p-4">
           <p className="text-[12px] text-[var(--t-text-2)]">Open your trading account once. It costs about 0.01 SOL of rent and delegation deposits, most of it returned when you close the account.</p>
