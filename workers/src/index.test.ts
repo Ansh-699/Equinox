@@ -282,6 +282,39 @@ it("the cron leaves ingestion off unless INGESTION=on (it cannot finish in a Fre
     expect(res.status).toBe(503);
   });
 
+  it("mints the v2 test USDC with the v2 key, and gives SOL down to the v2 key's lower floor", async () => {
+    const { getBase58Decoder: b58, getCompiledTransactionMessageDecoder, getTransactionDecoder } = await import("@solana/kit");
+    const { LocalKeypairSigner } = await import("./signer");
+    const v2Key = b58().decode(await new LocalKeypairSigner("t", v2env.EQV2_FAUCET_KEYPAIR_JSON!).publicKey());
+    const { wallet, body } = await claim();
+    let sent = "";
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { method, params } = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
+      // 0.05 SOL on the faucet key: above the v2 floor (0.02), below v1's (0.2).
+      const result = method === "getBalance" ? { context: { slot: 1 }, value: params[0] === v2Key ? 50_000_000 : 0 }
+        : method === "getLatestBlockhash" ? { context: { slot: 1 }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1_000 } }
+        : method === "sendTransaction" ? ((sent = params[0] as string), "5".repeat(88))
+        : method === "getSignatureStatuses" ? { context: { slot: 1 }, value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }] }
+        : null;
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
+    });
+    try {
+      const res = await route(v2env, "/v1/faucet", { method: "POST", body: body("v2") });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ tokens: "1000000000", sol: true });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const tx = getTransactionDecoder().decode(Uint8Array.from(atob(sent), (c) => c.charCodeAt(0)));
+    const message = getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
+    const keys = message.staticAccounts;
+    expect(keys[0]).toBe(v2Key); // the v2 key pays and signs
+    const mintTo = message.instructions.find((i) => keys[i.programAddressIndex] === "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" && i.data?.[0] === 7)!;
+    expect(keys[mintTo.accountIndices![0]]).toBe(v2env.EQV2_COLLATERAL_MINT);
+    expect(message.instructions.some((i) => keys[i.programAddressIndex] === "11111111111111111111111111111111" && keys[i.accountIndices![1]] === wallet)).toBe(true);
+    expect(await bindings.DB!.prepare("SELECT 1 AS n FROM faucet_claims WHERE wallet = ?").bind(`v2:${wallet}`).first()).toEqual({ n: 1 });
+  });
+
   it("counts v2 claims apart from v1 claims", async () => {
     const { wallet, body } = await claim();
     await bindings.DB!.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?)").bind(`v2:${wallet}`, Date.now()).run();

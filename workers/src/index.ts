@@ -233,6 +233,8 @@ function privyVerifier(env: Env): PrivyVerifier {
 
 /** The faucet keeps this much SOL (0.2) for its own fees before giving any away. */
 const FAUCET_KEEPER_SOL_FLOOR = 200_000_000n;
+/** The same for the v2 faucet key (0.02), which signs nothing else. */
+const EQV2_FAUCET_SOL_FLOOR = 20_000_000n;
 
 /** Most an operator mint may issue at once: 10M test tokens (6 decimals). */
 const OPERATOR_MINT_MAX = 10_000_000_000_000n;
@@ -260,16 +262,17 @@ async function operatorMint(request: Request, env: Env): Promise<Response> {
 
 /** The faucet's mint and signer: v1 test USDC from the keeper, or with `program: "v2"` the
  * equinox-v2 test USDC from its own mint authority (EQV2_FAUCET_KEYPAIR_JSON), claimed separately. */
-async function faucetSource(env: Env, program: unknown): Promise<{ mint: string; signer: KeeperSigningResolution["signer"]; claimKey: (wallet: string) => string } | null> {
+async function faucetSource(env: Env, program: unknown): Promise<{ mint: string; signer: KeeperSigningResolution["signer"]; claimKey: (wallet: string) => string; solFloor: bigint } | null> {
   if (program === "v2") {
     if (!env.EQV2_COLLATERAL_MINT || !env.EQV2_FAUCET_KEYPAIR_JSON || !isDevnetOnlyEndpoint(env.SOLANA_RPC_URL)) return null;
     const signer = new LocalKeypairSigner("eqv2:faucet", env.EQV2_FAUCET_KEYPAIR_JSON);
-    return { mint: env.EQV2_COLLATERAL_MINT, signer, claimKey: (wallet) => `v2:${wallet}` };
+    // The v2 faucet key pays only its own fees and token-account rent, so it can give SOL down to 0.02.
+    return { mint: env.EQV2_COLLATERAL_MINT, signer, claimKey: (wallet) => `v2:${wallet}`, solFloor: EQV2_FAUCET_SOL_FLOOR };
   }
   if (!deployment.collateralMint) return null;
   const signing = await resolveKeeperSigning(env);
   if (signing.state !== "signer-ready" || !signing.signer) return null;
-  return { mint: deployment.collateralMint, signer: signing.signer, claimKey: (wallet) => wallet };
+  return { mint: deployment.collateralMint, signer: signing.signer, claimKey: (wallet) => wallet, solFloor: FAUCET_KEEPER_SOL_FLOOR };
 }
 
 /** POST /v1/faucet: Privy-authenticated, one claim per linked wallet per day. */
@@ -300,7 +303,7 @@ async function claimFaucet(request: Request, env: Env): Promise<Response> {
   const keeper = getBase58Decoder().decode(await signing.signer.publicKey());
   const [balance, keeperBalance] = await Promise.all([wallet, keeper].map((key) => l1.call<{ value: number }>("getBalance", [key, { commitment: "confirmed" }])));
   // A faucet short on SOL still sends the test USDC rather than failing the whole claim.
-  const sendSol = BigInt(balance.value) < SOL_TOP_UP_BELOW && BigInt(keeperBalance.value) > FAUCET_KEEPER_SOL_FLOOR;
+  const sendSol = BigInt(balance.value) < SOL_TOP_UP_BELOW && BigInt(keeperBalance.value) > source.solFloor;
   if (!sendSol && BigInt(balance.value) < SOL_TOP_UP_BELOW) console.warn("faucet keeper is low on SOL; sending USDC only", keeper);
   const instructions = await faucetInstructions(keeper, wallet, source.mint, sendSol);
   const { value } = await l1.latestBlockhash("confirmed");
