@@ -1,0 +1,6 @@
+[
+  { "index": 0, "symbol": "OPENAI-PERP", "tick": "100", "lot": "1", "imrBps": 1000, "mmrBps": 500, "maxLeverage": 10, "maxOpenInterest": "0" },
+  { "index": 1, "symbol": "ANTHROPIC-PERP", "tick": "100", "lot": "1", "imrBps": 1000, "mmrBps": 500, "maxLeverage": 10, "maxOpenInterest": "0" },
+  { "index": 2, "symbol": "SPACEX-PERP", "tick": "100", "lot": "1", "imrBps": 1000, "mmrBps": 500, "maxLeverage": 10, "maxOpenInterest": "0" },
+  { "index": 3, "symbol": "TSLA-PERP", "tick": "100", "lot": "1", "imrBps": 1000, "mmrBps": 500, "maxLeverage": 10, "maxOpenInterest": "0" }
+]
