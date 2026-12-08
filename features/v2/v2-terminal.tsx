@@ -6,7 +6,7 @@ import * as v2 from "@/clients/equinox-v2/src";
 import type { PriceSlot } from "@/clients/equinox-v2/src";
 import { openWalletDrawer, TopBar } from "@/components/layout/top-bar";
 import { useAppAuth } from "@/components/app-providers";
-import { useActiveWalletSigner } from "@/components/wallet-signer-context";
+import { usePrivyIdentity } from "@/components/privy-identity-context";
 import { Badge, BUTTON_DANGER, BUTTON_PRIMARY, BUTTON_SECONDARY, Card, EmptyState, InfoTip, SegmentedTabs, StatTile, type Tone } from "@/components/ui/primitives";
 import { explorerTx, V2_CONFIG } from "./config";
 import { rollup } from "./chain";
@@ -16,6 +16,7 @@ import {
 } from "./model";
 import { useActions, useBase, useRollup, type LogEntry } from "./use-v2";
 import { useSession } from "./session";
+import { v2Signer } from "./signer";
 import { requestTestFunds } from "@/lib/faucet-client";
 
 const SLIPPAGE_BPS = 100n;
@@ -30,9 +31,10 @@ const STATUS_TONE: Record<ReturnType<typeof marketStatus>["state"], Tone> = { op
 
 export function V2Terminal() {
   const auth = useAppAuth();
-  const signer = useActiveWalletSigner();
-  // The chosen wallet is read from at once; signing waits for the app's sign-in to finish.
+  const identity = usePrivyIdentity();
+  // The chosen wallet is read from at once and signs its own transactions (see ./signer).
   const owner = auth.walletAddress;
+  const signer = useMemo(() => v2Signer(owner, identity), [owner, identity]);
   const signingReady = signer.address !== null;
   const [marketIndex, setMarketIndex] = useState(1);
   const market = V2_CONFIG.markets.find((m) => m.index === marketIndex) ?? V2_CONFIG.markets[0];
