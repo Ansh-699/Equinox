@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { address, type Address } from "@solana/kit";
+import { address, getAddressEncoder, type Address } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 
 import * as client from "./index.ts";
@@ -141,5 +141,77 @@ describe("equinox-v2 client against the Rust fixtures", () => {
     const owner = address(fixture.pdaInputs.owner);
     await expect(instructions.deposit({ owner, mint: owner, amount: -1n })).rejects.toThrow(RangeError);
     await expect(instructions.deposit({ owner, mint: owner, amount: 1n << 64n })).rejects.toThrow(RangeError);
+  });
+});
+
+describe("decodeBookPage", () => {
+  const market = address(fixture.pdaInputs.owner);
+  const owner = address(fixture.pdaInputs.validator);
+
+  /** A page as the program lays it out: 64-byte header, 115 nodes of 88 bytes. */
+  function page(nodes: Record<number, { tag: number; price?: bigint; quantity?: bigint; sequence?: bigint }>) {
+    const bytes = new Uint8Array(client.BOOK_PAGE_SIZE);
+    const v = new DataView(bytes.buffer);
+    bytes.set(new TextEncoder().encode("EQ2BOOK_"), 0);
+    bytes[8] = 1;
+    bytes[10] = 1; // ask side
+    bytes[11] = 2; // page 2
+    v.setUint32(12, 7, true);
+    bytes.set(Buffer.from(getAddressEncoder().encode(market)), 16);
+    for (const [slot, n] of Object.entries(nodes)) {
+      const o = 64 + Number(slot) * 88;
+      bytes[o] = n.tag;
+      bytes[o + 1] = 1;
+      v.setBigUint64(o + 16, n.sequence ?? 0n, true);
+      v.setBigUint64(o + 24, n.quantity ?? 0n, true);
+      v.setBigUint64(o + 32, 99n, true);
+      bytes.set(Buffer.from(getAddressEncoder().encode(owner)), o + 40);
+      v.setBigUint64(o + 72, 5n, true);
+      v.setBigInt64(o + 80, n.price ?? 0n, true);
+    }
+    return bytes;
+  }
+
+  it("returns the leaves with their price, size and owner, and skips inner and free nodes", () => {
+    const decoded = client.decodeBookPage(page({
+      0: { tag: 2, price: 768_400n, quantity: 100n, sequence: 41n },
+      1: { tag: 1, price: 1n, quantity: 1n },
+      2: { tag: 3, price: 2n, quantity: 2n },
+      114: { tag: 2, price: 768_500n, quantity: 7n, sequence: 42n },
+    }));
+    expect(decoded).toMatchObject({ side: 1, page: 2, epoch: 7, market });
+    expect(decoded.orders.map((o) => [o.slot, o.price, o.quantity, o.sequence, o.clientOrderId, o.reserve, o.owner, o.side])).toEqual([
+      [0, 768_400n, 100n, 41n, 99n, 5n, owner, 1],
+      [114, 768_500n, 7n, 42n, 99n, 5n, owner, 1],
+    ]);
+  });
+
+  it("refuses an account that is not a book page", () => {
+    expect(() => client.decodeBookPage(new Uint8Array(client.BOOK_PAGE_SIZE))).toThrow("not a EQ2BOOK_ account");
+    expect(() => client.decodeBookPage(new Uint8Array(10))).toThrow("too short");
+  });
+});
+
+describe("decodeReceipt and decodeWithdrawTicket", () => {
+  const owner = address(fixture.pdaInputs.owner);
+  function account(disc: string, size: number, fields: Record<number, bigint>) {
+    const bytes = new Uint8Array(size);
+    bytes.set(new TextEncoder().encode(disc), 0);
+    bytes.set(Buffer.from(getAddressEncoder().encode(owner)), 16);
+    const v = new DataView(bytes.buffer);
+    for (const [offset, value] of Object.entries(fields)) v.setBigUint64(Number(offset), value, true);
+    return bytes;
+  }
+
+  it("reads a receipt's owner and its deposit and payout totals", () => {
+    expect(client.decodeReceipt(account("EQ2RCPT_", client.SIZES.Receipt, { 48: 200_000_000n, 56: 25_000_000n })))
+      .toEqual({ owner, depositedTotal: 200_000_000n, paidTotal: 25_000_000n });
+    expect(() => client.decodeReceipt(new Uint8Array(client.SIZES.Receipt))).toThrow("not a EQ2RCPT_ account");
+  });
+
+  it("reads a withdrawal ticket's owner and requested total", () => {
+    expect(client.decodeWithdrawTicket(account("EQ2TICKT", client.SIZES.WithdrawTicket, { 48: 25_000_000n })))
+      .toEqual({ owner, requestedTotal: 25_000_000n });
+    expect(() => client.decodeWithdrawTicket(new Uint8Array(client.SIZES.WithdrawTicket))).toThrow("not a EQ2TICKT account");
   });
 });

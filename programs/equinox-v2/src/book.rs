@@ -63,6 +63,19 @@ struct Inner {
 const _: () = {
     assert!(core::mem::size_of::<Leaf>() == NODE_SIZE);
     assert!(core::mem::size_of::<Inner>() == NODE_SIZE);
+
+    // clients/equinox-v2 `decodeBookPage` reads a leaf at these offsets.
+    assert!(core::mem::offset_of!(Leaf, side) == 1);
+    assert!(core::mem::offset_of!(Leaf, key_lo) == 16);
+    assert!(core::mem::offset_of!(Leaf, quantity) == 24);
+    assert!(core::mem::offset_of!(Leaf, client_order_id) == 32);
+    assert!(core::mem::offset_of!(Leaf, owner) == 40);
+    assert!(core::mem::offset_of!(Leaf, reserve) == 72);
+    assert!(core::mem::offset_of!(Leaf, price) == 80);
+    assert!(core::mem::offset_of!(BookPageHeader, side) == 10);
+    assert!(core::mem::offset_of!(BookPageHeader, page) == 11);
+    assert!(core::mem::offset_of!(BookPageHeader, epoch) == 12);
+    assert!(core::mem::offset_of!(BookPageHeader, market) == 16);
 };
 
 impl Leaf {

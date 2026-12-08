@@ -3,7 +3,7 @@
  * against the Rust layouts in `fixtures/v2.json`.
  */
 import { getAddressDecoder, type Address } from "@solana/kit";
-import { MAX_MARKETS, MAX_POSITIONS, NO_MARKET, RING_CAPACITY } from "./constants.ts";
+import { BOOK_NODES_PER_PAGE, BOOK_PAGE_SIZE, MAX_MARKETS, MAX_POSITIONS, NO_MARKET, RING_CAPACITY } from "./constants.ts";
 
 export const SIZES = {
   Exchange: 424,
@@ -23,13 +23,16 @@ export const SIZES = {
 
 const DISC = {
   Exchange: "EQ2EXCHG",
+  Receipt: "EQ2RCPT_",
   UserAccount: "EQ2USER_",
+  WithdrawTicket: "EQ2TICKT",
   Checkpoint: "EQ2CKPT_",
   PriceBoard: "EQ2PRICE",
   Market: "EQ2MRKT_",
   LpConfig: "EQ2LPCFG",
   TradingSession: "EQ2SESSN",
   FillRingHeader: "EQ2FILLS",
+  BookPage: "EQ2BOOK_",
 } as const;
 
 class View {
@@ -71,6 +74,20 @@ export function decodeExchange(bytes: Uint8Array) {
   };
 }
 export type Exchange = ReturnType<typeof decodeExchange>;
+
+/** L1 deposit and payout totals; the rollup credits `depositedTotal - user.creditedDeposits`. */
+export function decodeReceipt(bytes: Uint8Array) {
+  const r = view(bytes, SIZES.Receipt, DISC.Receipt);
+  return { owner: r.key(16), depositedTotal: r.u64(48), paidTotal: r.u64(56) };
+}
+export type Receipt = ReturnType<typeof decodeReceipt>;
+
+/** `requestedTotal` equals the user's `withdrawDebitedTotal` once a request has committed. */
+export function decodeWithdrawTicket(bytes: Uint8Array) {
+  const r = view(bytes, SIZES.WithdrawTicket, DISC.WithdrawTicket);
+  return { owner: r.key(16), requestedTotal: r.u64(48) };
+}
+export type WithdrawTicket = ReturnType<typeof decodeWithdrawTicket>;
 
 export const isClosed = (exchange: Exchange, market: number) => (exchange.closedMarkets >> BigInt(market)) & 1n;
 
@@ -227,3 +244,37 @@ function fillEventAt(r: View, slot: number) {
   };
 }
 export type FillRing = ReturnType<typeof decodeFillRing>;
+
+const BOOK_HEADER = 64;
+const BOOK_NODE = 88;
+const NODE_LEAF = 2;
+
+/**
+ * One book page: its header and every resting order on it. Orders are the
+ * nodes tagged leaf; inner nodes and free slots are skipped, so the result
+ * is unordered (sort by price, then `sequence`). A page whose `epoch` is not
+ * the market's `bookEpoch` holds voided orders from before a book reset.
+ * Offsets mirror `Leaf` and `BookPageHeader` in programs/equinox-v2 (the
+ * program asserts them at compile time).
+ */
+export function decodeBookPage(bytes: Uint8Array) {
+  const r = view(bytes, BOOK_PAGE_SIZE, DISC.BookPage);
+  const orders = [];
+  for (let slot = 0; slot < BOOK_NODES_PER_PAGE; slot++) {
+    const o = BOOK_HEADER + slot * BOOK_NODE;
+    if (r.u8(o) !== NODE_LEAF) continue;
+    orders.push({
+      slot,
+      side: r.u8(o + 1),
+      sequence: r.u64(o + 16),
+      quantity: r.u64(o + 24),
+      clientOrderId: r.u64(o + 32),
+      owner: r.key(o + 40),
+      reserve: r.u64(o + 72),
+      price: r.i64(o + 80),
+    });
+  }
+  return { side: r.u8(10), page: r.u8(11), epoch: r.u32(12), market: r.key(16), orders };
+}
+export type BookPage = ReturnType<typeof decodeBookPage>;
+export type BookOrder = BookPage["orders"][number];

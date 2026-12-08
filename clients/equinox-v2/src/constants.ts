@@ -71,6 +71,8 @@ export const MAX_MARKETS = 64;
 export const MAX_POSITIONS = 8;
 export const NO_MARKET = 0xffff;
 export const BOOK_PAGES_PER_SIDE = 4;
+export const BOOK_NODES_PER_PAGE = 115;
+export const BOOK_PAGE_SIZE = 64 + 88 * BOOK_NODES_PER_PAGE;
 export const RING_CAPACITY = 112;
 
 export const BID = 0;
