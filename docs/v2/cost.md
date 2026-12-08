@@ -77,9 +77,28 @@ read before and after:
 | a full checkpoint (begin, 2 changed users, finish) | 0 | 0 |
 
 So at this stage the commits were sponsored (nothing charged) and the 6,000
-lamports are the post-commit action. Whether the 1,000,000-lamport charge
-per committed account starts after a fixed number of commits is still
-**unmeasured on v2**: the devnet run made well under 25 commits per account.
+lamports are the post-commit action.
+
+**The 1,000,000-lamport charge starts after 25 commits of an account**,
+measured on v2 on Dec 8 2026. 27 withdrawals of 0.01 USDC in a row by one
+trader each committed the same ticket (which two earlier withdrawals had
+already committed). The payer paid 6,000 lamports for each of the first 23,
+then 1,006,000 for each of the last 4 (1,000,000 commit + 6,000 action): the
+26th to 28th commits of that ticket. All 27 payouts reached L1
+(requested = paid = 101.27 USDC). Four keeper checkpoints earlier the same
+day (9 user commits) charged nothing.
+
+What that means for v2's running cost, once each account is past its 25:
+
+- every withdrawal costs the exchange 0.001006 SOL (commit + action);
+- every checkpoint costs 0.001 SOL for each account it commits: the board,
+  the `Checkpoint`, each open market and each changed user. With 4 markets
+  and a quiet hour, that is about 0.006 SOL plus 0.001 per active trader.
+
+The free 25 are per account, so a new trader's first withdrawals and the
+first checkpoints after a market lists are free. Keep the payer funded with
+`fund-payer.mjs`; after this run it held 16,343,600 lamports (about 16
+charged commits).
 
 A checkpoint commits the board, the `Checkpoint`, every open market and
 every account that changed since the last one. A withdrawal commits the
