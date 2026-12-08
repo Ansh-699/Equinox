@@ -266,6 +266,13 @@ uses. Endpoints and markets are in `features/v2/config.ts`.
   1 / leverage, where leverage shrinks as the index confidence widens (up to
   1x at 1% of the price). Wide confidence therefore needs more free collateral.
 - Test funds: `node scripts/v2/fund-wallet.mjs --to <address> --sol 0.05 --usdc 1000 --send`.
+- One-click trading (`features/v2/session.ts`): Enable sends OpenSession on L1
+  (one wallet prompt, 24 h, place and cancel only). The key is generated
+  non-extractable and lives in memory, so a reload ends it; the next Enable
+  also closes the orphaned session and returns its rent. Measured on devnet
+  Dec 8 2026: OpenSession 1.0 s, visible in the rollup about 2 s later, then
+  PlaceOrder 0.33 s and CancelOrder 0.17 s signed by a key holding no lamports
+  (fee 0).
 - Liquidity: `node scripts/v2/quote-bot.mjs --keypair ~/.config/solana/eqv2-alice.json --send`
   keeps a post-only bid and ask (`--notional` dollars each, `--spread-bps`) on every market.
 

@@ -106,6 +106,34 @@ test("rests a post-only bid and cancels it", async ({ page }) => {
   await expect(page.getByTestId("open-order-row")).toHaveCount(0, { timeout: 30_000 });
 });
 
+test("one-click trading places and cancels without asking the wallet", async ({ page }) => {
+  await signIn(page);
+  const prompts = () => page.evaluate((w) => window.__equinoxE2E?.promptsByAddress[w] ?? 0, WALLET);
+  await page.getByTestId("session-control").getByRole("button", { name: "Enable" }).click();
+  await expectLatestTransaction(page, /Enable one-click trading/);
+  await expect(page.getByTestId("session-control")).toContainText("One-click trading on until", { timeout: 30_000 });
+  const before = await prompts();
+
+  await page.getByRole("tab", { name: "Anthropic" }).click();
+  await page.getByRole("tab", { name: "Post-only" }).click();
+  const price = Number((await page.getByLabel("Limit price").getAttribute("placeholder")) ?? "0");
+  await page.getByLabel("Limit price").fill((price * 0.9).toFixed(2));
+  await page.getByLabel("Size").fill("0.1");
+  await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
+  await expectLatestTransaction(page, /Buy 0.1 Anthropic/);
+  await openTab(page, "Open orders");
+  await expect(page.getByTestId("open-order-row")).toHaveCount(1, { timeout: 30_000 });
+  await page.getByTestId("open-order-row").getByRole("button", { name: "Cancel" }).click();
+  await expectLatestTransaction(page, /Cancel order/);
+  await openTab(page, "Open orders");
+  await expect(page.getByTestId("open-order-row")).toHaveCount(0, { timeout: 30_000 });
+  expect(await prompts()).toBe(before);
+
+  await page.getByTestId("session-control").getByRole("button", { name: "End" }).click();
+  await expectLatestTransaction(page, /End one-click trading/);
+  expect(await prompts()).toBe(before + 1);
+});
+
 test("withdraws and is paid on L1", async ({ page }) => {
   await signIn(page);
   const before = await dollars(page, "Withdrawn so far");

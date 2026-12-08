@@ -70,17 +70,18 @@ export function useActions(wallet: SigningWallet, afterwards: () => void) {
   const next = useRef(0);
 
   const run = useCallback(
-    async (label: string, layer: LogEntry["layer"], build: () => Promise<Instruction[]>): Promise<boolean> => {
+    async (label: string, layer: LogEntry["layer"], build: () => Promise<Instruction[]>, via?: SigningWallet): Promise<boolean> => {
+      const signer = via ?? wallet;
       const id = (next.current += 1);
       const update = (patch: Partial<LogEntry>) => setLog((entries) => entries.map((e) => (e.id === id ? { ...e, ...patch } : e)));
-      if (!wallet.address) {
+      if (!signer.address) {
         setLog((entries) => [{ id, label, layer, status: "failed" as const, error: "The wallet is not ready to sign yet. Finish signing in and try again." }, ...entries].slice(0, 30));
         return false;
       }
       setLog((entries) => [{ id, label, layer, status: "pending" as const }, ...entries].slice(0, 30));
       setBusy(true);
       try {
-        const done = await execute(layer === "L1" ? l1 : er, { address: wallet.address, signTransaction: wallet.signTransaction }, await build());
+        const done = await execute(layer === "L1" ? l1 : er, { address: signer.address, signTransaction: signer.signTransaction }, await build());
         update({ status: "ok", ...done });
         return true;
       } catch (e) {

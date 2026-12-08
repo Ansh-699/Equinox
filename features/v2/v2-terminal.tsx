@@ -15,6 +15,7 @@ import {
   shortAddress, sharesOf, topOfBook, usd, type Level,
 } from "./model";
 import { useActions, useBase, useRollup, type LogEntry } from "./use-v2";
+import { useSession } from "./session";
 
 const SLIPPAGE_BPS = 100n;
 const LOW_SOL_LAMPORTS = 15_000_000n;
@@ -42,6 +43,7 @@ export function V2Terminal() {
   const actions = useActions(signer, refreshAll);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => { const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000); return () => clearInterval(timer); }, []);
+  const session = useSession(owner, now, actions);
 
   const slot = data?.slots.get(market.index);
   const status = marketStatus(data?.market?.mode ?? 0, data?.market?.checkpointLock ?? 0, slot, now);
@@ -73,12 +75,12 @@ export function V2Terminal() {
               <AccountPanel auth={auth} owner={owner} signingReady={signingReady} base={base} summary={summary} hasRollupAccount={data?.user != null} actions={actions} writes={writes} available={available} />
             </Card>
           </div>
-          <Tabs positions={positions} orders={orders} market={market.index} scale={market.scale} actions={actions} owner={owner} writes={writes}
+          <Tabs positions={positions} orders={orders} market={market.index} scale={market.scale} actions={actions} session={session} owner={owner} writes={writes}
             asks={asks} bids={bids} />
         </div>
         <aside className="flex flex-col gap-4">
           <TicketCard market={market} owner={owner} status={status.state} signingReady={signingReady} slot={slot} tick={data?.market?.tickSize ?? 100n} lot={data?.market?.lotSize ?? 1n}
-            asks={asks} bids={bids} available={available} position={myPosition} actions={actions} writes={writes} auth={auth} />
+            asks={asks} bids={bids} available={available} position={myPosition} actions={actions} session={session} writes={writes} auth={auth} />
         </aside>
       </main>
     </div>
@@ -136,11 +138,12 @@ function BookCard({ asks, bids, scale, loading, onPick }: { asks: Level[]; bids:
 }
 
 type Actions = ReturnType<typeof useActions>;
+type Session = ReturnType<typeof useSession>;
 
-function TicketCard({ market, owner, status, signingReady, slot, tick, lot, asks, bids, available, position, actions, writes, auth }: {
+function TicketCard({ market, owner, status, signingReady, slot, tick, lot, asks, bids, available, position, actions, session, writes, auth }: {
   market: (typeof V2_CONFIG.markets)[number]; owner: string | null; status: ReturnType<typeof marketStatus>["state"]; signingReady: boolean;
   slot: PriceSlot | undefined; tick: bigint; lot: bigint; asks: Level[]; bids: Level[]; available: bigint;
-  position: bigint; actions: Actions; writes: boolean; auth: ReturnType<typeof useAppAuth>;
+  position: bigint; actions: Actions; session: Session; writes: boolean; auth: ReturnType<typeof useAppAuth>;
 }) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [kind, setKind] = useState<Kind>("limit");
@@ -168,8 +171,8 @@ function TicketCard({ market, owner, status, signingReady, slot, tick, lot, asks
   const submit = () => {
     if (!owner || !limit || !quantity) return;
     const code = kind === "market" ? v2.ORDER_IOC : kind === "post" ? v2.ORDER_POST_ONLY : v2.ORDER_LIMIT;
-    void actions.run(`${side === "buy" ? "Buy" : "Sell"} ${size} ${market.name}`, "Rollup", async () => [
-      await v2.ix.placeOrder({ signer: address(owner), index: market.index, side: sideCode, kind: code, stp: v2.STP_ABORT, price: limit, quantity, clientOrderId: BigInt(Date.now()) }),
+    void session.trade(`${side === "buy" ? "Buy" : "Sell"} ${size} ${market.name}`, async (who) => [
+      await v2.ix.placeOrder({ ...who, index: market.index, side: sideCode, kind: code, stp: v2.STP_ABORT, price: limit, quantity, clientOrderId: BigInt(Date.now()) }),
     ]).then((ok) => { if (ok) setSize(""); });
   };
   const disabled = !writes || actions.busy || (owner !== null && problem !== null);
@@ -222,6 +225,16 @@ function TicketCard({ market, owner, status, signingReady, slot, tick, lot, asks
       ) : (
         <button type="button" className={BUTTON_PRIMARY} onClick={openWalletDrawer}>Sign in to trade</button>
       )}
+      {owner && writes ? (
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--t-border)] pt-2 text-[11.5px] text-[var(--t-text-2)]" data-testid="session-control">
+          {session.active && session.expiresAt
+            ? <span>One-click trading on until {new Date(session.expiresAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+            : <span>One-click trading: approve once, then orders and cancels skip the wallet. It cannot withdraw.</span>}
+          <button type="button" className={BUTTON_SECONDARY} disabled={actions.busy} onClick={() => void (session.active ? session.end() : session.start())}>
+            {session.active ? "End" : "Enable"}
+          </button>
+        </div>
+      ) : null}
     </Card>
   );
 }
@@ -291,8 +304,8 @@ function AccountPanel({ auth, owner, signingReady, base, summary, hasRollupAccou
   );
 }
 
-function Tabs({ positions, orders, market, scale, actions, owner, writes, asks, bids }: {
-  positions: ReturnType<typeof positionViews>; orders: ReturnType<typeof myOrders>; market: number; scale: number; actions: Actions; owner: string | null; writes: boolean;
+function Tabs({ positions, orders, market, scale, actions, session, owner, writes, asks, bids }: {
+  positions: ReturnType<typeof positionViews>; orders: ReturnType<typeof myOrders>; market: number; scale: number; actions: Actions; session: Session; owner: string | null; writes: boolean;
   asks: Level[]; bids: Level[];
 }) {
   const [tab, setTab] = useState<"positions" | "orders" | "activity">("positions");
@@ -307,8 +320,8 @@ function Tabs({ positions, orders, market, scale, actions, owner, writes, asks, 
     const through = long ? touch - (touch * SLIPPAGE_BPS) / 10_000n : touch + (touch * SLIPPAGE_BPS) / 10_000n;
     const price = (through / 100n) * 100n;
     const quantity = p.base < 0n ? -p.base : p.base;
-    void actions.run(`Close ${nameOf(p.market)}`, "Rollup", async () => [
-      await v2.ix.placeOrder({ signer: address(owner), index: p.market, side: long ? ASK : BID, kind: v2.ORDER_IOC, stp: v2.STP_ABORT, price, quantity, clientOrderId: BigInt(Date.now()) }),
+    void session.trade(`Close ${nameOf(p.market)}`, async (who) => [
+      await v2.ix.placeOrder({ ...who, index: p.market, side: long ? ASK : BID, kind: v2.ORDER_IOC, stp: v2.STP_ABORT, price, quantity, clientOrderId: BigInt(Date.now()) }),
     ]);
   };
   return (
@@ -345,7 +358,7 @@ function Tabs({ positions, orders, market, scale, actions, owner, writes, asks, 
                 <td className={cell}>{formatUsd(priceUsd(o.price, scale))}</td>
                 <td className={cell}>{formatShares(sharesOf(o.quantity, scale))}</td>
                 <td className={`${cell} text-right`}><button type="button" className={BUTTON_DANGER} disabled={!writes || actions.busy}
-                  onClick={() => owner && void actions.run("Cancel order", "Rollup", async () => [await v2.ix.cancelOrder({ signer: address(owner), index: market, side: o.side, sequence: o.sequence, price: o.price })])}>Cancel</button></td>
+                  onClick={() => owner && void session.trade("Cancel order", async (who) => [await v2.ix.cancelOrder({ ...who, index: market, side: o.side, sequence: o.sequence, price: o.price })])}>Cancel</button></td>
               </tr>
             ))}</tbody>
           </table>
