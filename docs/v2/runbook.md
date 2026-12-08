@@ -301,3 +301,59 @@ EQV2_APP_URL=http://127.0.0.1:4173 npx playwright test -c playwright.v2.config.t
 It uses test wallet 3, because wallets 0 to 2 become durable-nonce accounts in
 the v1 specs and a nonce account cannot pay the System transfer that opens an
 account.
+
+## Production (devnet, since Dec 8 2026)
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Site (`/v2` and v1) | Cloudflare Worker `equinox` | built from `main`; see "Deploying the site" |
+| Market API (faucet, v1 index) | Cloudflare Worker `stockstream-market-api` | `cd workers && npx wrangler deploy -c wrangler.jsonc --env ""` |
+| keeper-v2, quote bot | `138.91.41.33`: `equinox-keeper-v2`, `equinox-quote-bot-v2` | code in `/opt/equinox-v2` (a `git archive`), status `curl 127.0.0.1:8791/status` |
+
+GitHub's `Deploy` workflow skips itself until the repository has the three
+Cloudflare secrets it names, so a push to `main` deploys nothing.
+
+### Deploying the site
+
+`vinext-cloudflare deploy` (`npm run deploy:vinext`) **rebuilds the app**
+unless it is given `--skip-build`. A rebuild sees only what is in the
+project directory at that moment: on Dec 8 one ran without the Privy app id
+and without the `/v2` flags and shipped `/v2` read-only with Privy off. So:
+
+1. The `/v2` flags live in `.env.production` (tracked). The Privy app id
+   lives in the untracked `.env`/`.env.local` of the main checkout; a build
+   in another worktree needs them linked in for the build.
+2. Build, then check the build before it goes anywhere:
+   `grep -o 'writes:[^,]*,faucet:[^,]*' dist/client/_next/static/chunks/v2-terminal-*.js`
+   must print `writes:!0,faucet:!0`, and
+   `grep -rl '{}.NEXT_PUBLIC_PRIVY_APP_ID' dist/client` must print nothing.
+3. Upload exactly that build:
+   `npx vinext-cloudflare deploy --config dist/server/wrangler.json --skip-build`.
+4. `SITE=https://equinox.ansht.workers.dev/v2 node scripts/e2e/v2.mts`
+   runs the whole flow with a new wallet (faucet, account, deposit, trade,
+   one-click, withdrawal paid on L1).
+
+Roll back with `npx wrangler rollback <version-id> --name equinox` (the
+last v1-only version is `52dfdee0-5ac4-44ee-b5c0-479364b96bec`) or, for the
+market API, `npx wrangler rollback <version-id> -c wrangler.jsonc --env ""`
+in `workers/` (before the v2 faucet: `28afc763-cb5c-4c84-90d4-a803ba52d054`).
+
+### Keeping it running
+
+- **Commit fee payer.** With the quote bot running, the keeper checkpoints
+  every 30 minutes and each checkpoint commits 7 accounts; past the free
+  25 commits per account that is 0.007 SOL a checkpoint, about 0.34 SOL a
+  day. If the `Checkpoint` PDA cannot pay, a checkpoint cannot finish and
+  every market stays locked. Watch it with `node .scratch/payer.mjs`-style
+  reads of the PDA's lamports in the rollup and top it up with
+  `scripts/v2/fund-payer.mjs --sol <n> --send`. A longer
+  `CHECKPOINT_CADENCE_SECONDS` in `/etc/stockstream/keeper-v2.env` cuts the
+  burn in proportion.
+- **v2 faucet key** `EEDijs5mSdfjwwtgpL3352V784SWv95JUNpwcevKo5h7`: each new
+  wallet costs it about 0.0508 SOL; under 0.07 SOL it sends USDC only.
+- **RPC.** The market API's `SOLANA_RPC_URL` is
+  `https://rpc.magicblock.app/devnet`. `GET /v1/v3/markets/<core>?domain=l1`
+  uses only that RPC and `?domain=er` only the rollup, which tells a
+  rate-limited L1 RPC from a rollup problem (for a delegated market the
+  `l1` answer is a 404 by design: its accounts belong to the delegation
+  program there).
