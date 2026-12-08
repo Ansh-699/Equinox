@@ -39,6 +39,8 @@ async function expectLatestTransaction(page: Page, label: RegExp, status: "ok" |
 test.beforeEach(async ({ page }) => {
   await page.goto(`/v2?e2eWallets=${WALLETS}`);
   await expect(page.getByText("Index price", { exact: false }).first()).toBeVisible();
+  // The book is read in the browser, so once it shows the page has hydrated and clicks are handled.
+  await expect(page.getByTestId("book-ask").first()).toBeVisible({ timeout: 30_000 });
 });
 
 test("shows the live market and its book without a wallet", async ({ page }) => {
