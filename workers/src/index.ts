@@ -1,7 +1,7 @@
 import { applyCors, preflight } from "./cors";
 import { fetchCandles, parseCandleQuery } from "./candles";
 import { signAndSerializeTransaction } from "./transactions";
-import { CLAIM_INTERVAL_MS, FAUCET_TOKENS, faucetInstructions, SOL_TOP_UP_BELOW, verifyFaucetSignature } from "./faucet";
+import { CLAIM_INTERVAL_MS, confirmFaucetTransfer, FAUCET_LAMPORTS, FAUCET_TOKENS, faucetInstructions, SOL_TOP_UP_BELOW, verifyFaucetSignature } from "./faucet";
 import deployment from "../../config/equinox-deployment.json";
 import { MarketStream } from "./market-stream";
 import type { MarketDefinition, MarketEvent } from "./types";
@@ -256,7 +256,7 @@ async function operatorMint(request: Request, env: Env): Promise<Response> {
   const { value } = await l1.latestBlockhash("confirmed");
   const transaction = await signAndSerializeTransaction({ instructions, signer: signing.signer, recentBlockhash: value.blockhash, lastValidBlockHeight: BigInt(value.lastValidBlockHeight) });
   const signature = await l1.sendTransaction(transaction, { preflightCommitment: "confirmed" });
-  const outcome = await l1.confirmTransaction(signature, { targetCommitment: "confirmed", lastValidBlockHeight: value.lastValidBlockHeight, timeoutMs: 30_000, pollIntervalMs: 500 });
+  const outcome = await confirmFaucetTransfer(l1, transaction, signature, value.lastValidBlockHeight);
   return json({ signature, status: outcome.status }, outcome.status === "confirmed" || outcome.status === "finalized" ? 200 : 502);
 }
 
@@ -299,18 +299,28 @@ async function claimFaucet(request: Request, env: Env): Promise<Response> {
     return json({ error: "already claimed today", retryAfterSeconds: Math.ceil((previous.claimedAt + CLAIM_INTERVAL_MS - Date.now()) / 1000) }, 429);
   }
   const signing = { signer: source.signer };
-  const l1 = new SolanaL1Transport(env.SOLANA_RPC_URL);
-  const keeper = getBase58Decoder().decode(await signing.signer.publicKey());
-  const [balance, keeperBalance] = await Promise.all([wallet, keeper].map((key) => l1.call<{ value: number }>("getBalance", [key, { commitment: "confirmed" }])));
-  // A faucet short on SOL still sends the test USDC rather than failing the whole claim.
-  const sendSol = BigInt(balance.value) < SOL_TOP_UP_BELOW && BigInt(keeperBalance.value) > source.solFloor;
-  if (!sendSol && BigInt(balance.value) < SOL_TOP_UP_BELOW) console.warn("faucet keeper is low on SOL; sending USDC only", keeper);
-  const instructions = await faucetInstructions(keeper, wallet, source.mint, sendSol);
-  const { value } = await l1.latestBlockhash("confirmed");
-  const transaction = await signAndSerializeTransaction({ instructions, signer: signing.signer, recentBlockhash: value.blockhash, lastValidBlockHeight: BigInt(value.lastValidBlockHeight) });
-  const signature = await l1.sendTransaction(transaction, { preflightCommitment: "confirmed" });
-  const outcome = await l1.confirmTransaction(signature, { targetCommitment: "confirmed", lastValidBlockHeight: value.lastValidBlockHeight, timeoutMs: 30_000, pollIntervalMs: 500 });
-  if (outcome.status !== "confirmed" && outcome.status !== "finalized") return json({ error: `faucet transfer ${outcome.status}`, signature }, 502);
+  let signature: string;
+  let sendSol: boolean;
+  try {
+    const l1 = new SolanaL1Transport(env.SOLANA_RPC_URL);
+    const keeper = getBase58Decoder().decode(await signing.signer.publicKey());
+    const [balance, keeperBalance] = await Promise.all([wallet, keeper].map((key) => l1.call<{ value: number }>("getBalance", [key, { commitment: "confirmed" }])));
+    // A faucet short on SOL still sends the test USDC rather than failing the whole claim:
+    // it gives SOL only while the gift leaves it above its floor.
+    sendSol = BigInt(balance.value) < SOL_TOP_UP_BELOW && BigInt(keeperBalance.value) - FAUCET_LAMPORTS > source.solFloor;
+    if (!sendSol && BigInt(balance.value) < SOL_TOP_UP_BELOW) console.warn("faucet keeper is low on SOL; sending USDC only", keeper);
+    const instructions = await faucetInstructions(keeper, wallet, source.mint, sendSol);
+    const { value } = await l1.latestBlockhash("confirmed");
+    const transaction = await signAndSerializeTransaction({ instructions, signer: signing.signer, recentBlockhash: value.blockhash, lastValidBlockHeight: BigInt(value.lastValidBlockHeight) });
+    signature = await l1.sendTransaction(transaction, { preflightCommitment: "confirmed" });
+    const outcome = await confirmFaucetTransfer(l1, transaction, signature, value.lastValidBlockHeight);
+    if (outcome.status !== "confirmed" && outcome.status !== "finalized") return json({ error: `faucet transfer ${outcome.status}`, signature }, 502);
+  } catch (error) {
+    // An RPC failure must still answer as JSON (with CORS), not as an uncaught exception.
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn("faucet RPC failed", (env.SOLANA_RPC_URL ? detail.replaceAll(env.SOLANA_RPC_URL, "[rpc]") : detail).slice(0, 200));
+    return json({ error: "faucet rpc unavailable" }, 502);
+  }
   await env.DB.prepare("INSERT INTO faucet_claims (wallet, claimed_at) VALUES (?, ?) ON CONFLICT(wallet) DO UPDATE SET claimed_at = excluded.claimed_at").bind(claimKey, Date.now()).run();
   return json({ signature, tokens: FAUCET_TOKENS.toString(), sol: sendSol });
 }

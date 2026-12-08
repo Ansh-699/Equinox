@@ -290,8 +290,8 @@ it("the cron leaves ingestion off unless INGESTION=on (it cannot finish in a Fre
     let sent = "";
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       const { method, params } = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
-      // 0.05 SOL on the faucet key: above the v2 floor (0.02), below v1's (0.2).
-      const result = method === "getBalance" ? { context: { slot: 1 }, value: params[0] === v2Key ? 50_000_000 : 0 }
+      // 0.1 SOL on the faucet key: a 0.05 gift leaves 0.05, above the v2 floor (0.02) and below v1's (0.2).
+      const result = method === "getBalance" ? { context: { slot: 1 }, value: params[0] === v2Key ? 100_000_000 : 0 }
         : method === "getLatestBlockhash" ? { context: { slot: 1 }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1_000 } }
         : method === "sendTransaction" ? ((sent = params[0] as string), "5".repeat(88))
         : method === "getSignatureStatuses" ? { context: { slot: 1 }, value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }] }
@@ -313,6 +313,42 @@ it("the cron leaves ingestion off unless INGESTION=on (it cannot finish in a Fre
     expect(keys[mintTo.accountIndices![0]]).toBe(v2env.EQV2_COLLATERAL_MINT);
     expect(message.instructions.some((i) => keys[i.programAddressIndex] === "11111111111111111111111111111111" && keys[i.accountIndices![1]] === wallet)).toBe(true);
     expect(await bindings.DB!.prepare("SELECT 1 AS n FROM faucet_claims WHERE wallet = ?").bind(`v2:${wallet}`).first()).toEqual({ n: 1 });
+  });
+
+  it("sends USDC only when a SOL gift would take the faucet key below its floor, and answers RPC failures as JSON", async () => {
+    const { getCompiledTransactionMessageDecoder, getTransactionDecoder } = await import("@solana/kit");
+    const { wallet, body } = await claim();
+    let sent = "";
+    // 0.06 SOL: above the floor, but a 0.05 gift would leave 0.01.
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { method, params } = JSON.parse(String(init.body)) as { method: string; params: unknown[] };
+      const result = method === "getBalance" ? { context: { slot: 1 }, value: params[0] === wallet ? 0 : 60_000_000 }
+        : method === "getLatestBlockhash" ? { context: { slot: 1 }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 1_000 } }
+        : method === "sendTransaction" ? ((sent = params[0] as string), "5".repeat(88))
+        : { context: { slot: 1 }, value: [{ slot: 1, confirmations: 1, err: null, confirmationStatus: "confirmed" }] };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
+    });
+    try {
+      const res = await route(v2env, "/v1/faucet", { method: "POST", body: body("v2") });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ tokens: "1000000000", sol: false });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const message = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(Uint8Array.from(atob(sent), (c) => c.charCodeAt(0))).messageBytes);
+    expect(message.instructions.map((i) => message.staticAccounts[i.programAddressIndex])).not.toContain("11111111111111111111111111111111");
+
+    const other = await claim();
+    vi.stubGlobal("fetch", async () => new Response("rate limited", { status: 429 }));
+    try {
+      const res = await route(v2env, "/v1/faucet", { method: "POST", body: other.body("v2") });
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: "faucet rpc unavailable" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // A failed claim is not recorded, so the wallet can try again.
+    expect(await bindings.DB!.prepare("SELECT 1 AS n FROM faucet_claims WHERE wallet = ?").bind(`v2:${other.wallet}`).first()).toBeNull();
   });
 
   it("counts v2 claims apart from v1 claims", async () => {

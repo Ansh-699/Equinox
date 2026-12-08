@@ -1,6 +1,7 @@
 /** Devnet onboarding faucet: test collateral (the keeper holds the test
  * mint's authority) plus a small SOL top-up for fees and rent. */
 import { AccountRole, address, getAddressEncoder, getBase58Encoder, getProgramDerivedAddress, type Instruction } from "@solana/kit";
+import type { ConfirmationOutcome, SolanaL1Transport } from "./chain-transports";
 
 export const FAUCET_TOKENS = 1_000_000_000n; // 1,000 test tokens (6 decimals)
 export const FAUCET_LAMPORTS = 50_000_000n; // 0.05 SOL
@@ -51,4 +52,20 @@ export async function verifyFaucetSignature(wallet: string, message: string, sig
   } catch {
     return false;
   }
+}
+
+/**
+ * Waits for a faucet transfer without passing the Worker's cap of 50 subrequests: two short
+ * confirmation windows with one re-broadcast between them, at most 33 RPC calls. (Polling every
+ * 0.5 s for 30 s could make 120, so a dropped transaction threw instead of timing out.)
+ */
+export async function confirmFaucetTransfer(
+  l1: Pick<SolanaL1Transport, "confirmTransaction" | "sendTransaction">, transaction: string, signature: string, lastValidBlockHeight: number,
+  timing: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<ConfirmationOutcome> {
+  const first = await l1.confirmTransaction(signature, { targetCommitment: "confirmed", lastValidBlockHeight, timeoutMs: 8_000, pollIntervalMs: 1_000, ...timing });
+  if (first.status !== "timeout") return first;
+  // Devnet RPCs sometimes accept a transaction and never forward it; the same bytes are safe to send again.
+  await l1.sendTransaction(transaction, { preflightCommitment: "confirmed" }).catch(() => undefined);
+  return l1.confirmTransaction(signature, { targetCommitment: "confirmed", lastValidBlockHeight, timeoutMs: 12_000, pollIntervalMs: 1_500, ...timing });
 }
