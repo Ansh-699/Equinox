@@ -114,7 +114,7 @@ Rent only moves money in and out of a deposit. Commit fees are the real cost. Th
   - That is 0.06–0.09 SOL lost per market for every delegate and undelegate cycle. [S16]
 - **Live commit fees.**
   - With a delegated fee payer, each account's first 25 commits are free.
-  - After that, every commit costs 100,000 lamports per committed account.
+  - After that, every commit costs 1,000,000 lamports per committed account (measured on devnet, Dec 2 2026; the pinned crate's 100,000 constant is not what the validator charges).
   - At 27 accounts every 30 minutes that is 0.13 SOL per market per day, which matches our measured 0.118. [S17]
   - No source says unchanged accounts are skipped. A diff-commit proposal is open (issue #100, low confidence). [S18]
 - **Ephemeral (ER-only) accounts:**
