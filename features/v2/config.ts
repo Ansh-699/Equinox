@@ -12,6 +12,8 @@ export const V2_CONFIG = {
   l1Rpc: process.env.NEXT_PUBLIC_EQV2_L1_RPC ?? "https://rpc.magicblock.app/devnet",
   erRpc: process.env.NEXT_PUBLIC_EQV2_ER_RPC ?? "https://devnet-as.magicblock.app",
   validator: process.env.NEXT_PUBLIC_EQV2_VALIDATOR ?? "MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57",
+  /** The Equinox Index service: price history for the chart, and the dashboard. */
+  indexUrl: (process.env.NEXT_PUBLIC_EQUINOX_INDEX_URL ?? "https://api.ansht.in").replace(/\/+$/, ""),
   /** Orders and withdrawals are off on the public site until this is "true". */
   writes: process.env.NEXT_PUBLIC_EQV2_WRITES === "true" || process.env.NODE_ENV !== "production",
   /** Show "Get test funds"; needs the market API deployed with the v2 faucet (EQV2_FAUCET_KEYPAIR_JSON). */

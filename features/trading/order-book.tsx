@@ -146,7 +146,7 @@ export function OrderBookDisplay({ book, symbol, onPickPrice, marketClosed = fal
                 return (
                   <div key={t.sequence} className="grid h-5 grid-cols-3 items-center px-3 text-[12px] hover:bg-[var(--t-surface-3)]">
                     <span className={`tnum ${up ? "text-[var(--t-up)]" : "text-[var(--t-down)]"}`}>{t.price.toFixed(2)}</span>
-                    <span className="tnum text-right text-[var(--t-text)]">{WHOLE.format(t.size)}</span>
+                    <span className="tnum text-right text-[var(--t-text)]">{fmtAmt(t.size)}</span>
                     <span className="tnum text-right text-[var(--t-text-2)]">{t.time ? CLOCK.format(t.time * 1000) : "—"}</span>
                   </div>
                 );
@@ -173,7 +173,7 @@ export function OrderBookDisplay({ book, symbol, onPickPrice, marketClosed = fal
 const BOOK_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
 // Shared formatters: toLocaleString with options builds one per call, per row, per book update.
 const WHOLE = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-const FRACTION = new Intl.NumberFormat("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+const FRACTION = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const CLOCK = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 function tintNumber(element: HTMLElement | null, direction: "up" | "down", duration = 180) {
@@ -186,7 +186,7 @@ function tintNumber(element: HTMLElement | null, direction: "up" | "down", durat
   );
 }
 
-function useNumericTint(value: number, display: string) {
+export function useNumericTint(value: number, display: string) {
   const element = useRef<HTMLSpanElement>(null);
   const previous = useRef({ value, display });
   useEffect(() => {
@@ -298,6 +298,7 @@ const Row = memo(function Row({
       aria-label={`${side === "bid" ? "Bid" : "Ask"} ${priceText} dollars, ${sizeText} shares${onPick ? "; use this limit price" : ""}`}
       title={mine ? "Your order rests at this price" : onPick ? "Use this price" : undefined}
       data-mine={mine || undefined}
+      data-testid={`book-${side}`}
     >
       <div
         aria-hidden

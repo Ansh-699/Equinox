@@ -53,7 +53,6 @@ try {
   await page.getByRole("button", { name: "Deposit", exact: true }).click();
   await landed(/Deposit 200 USDC/);
 
-  await page.getByRole("tab", { name: "Anthropic" }).click();
   await page.getByRole("tab", { name: "Market" }).click();
   await page.getByLabel("Size").fill("0.1");
   await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
@@ -69,8 +68,8 @@ try {
   await page.getByTestId("session-control").filter({ hasText: "One-click trading on until" }).waitFor({ timeout: 30_000 });
   const withSession = prompts.length;
   await page.getByRole("tab", { name: "Post-only" }).click();
-  const index = Number((await page.getByLabel("Limit price").getAttribute("placeholder")) ?? "0");
-  await page.getByLabel("Limit price").fill((index * 0.9).toFixed(2));
+  const index = Number((await page.getByLabel("Limit price", { exact: true }).getAttribute("placeholder")) ?? "0");
+  await page.getByLabel("Limit price", { exact: true }).fill((index * 0.9).toFixed(2));
   await page.getByLabel("Size").fill("0.1");
   await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
   await landed(/Buy 0.1 Anthropic/);

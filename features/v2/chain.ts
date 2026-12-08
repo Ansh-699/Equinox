@@ -79,7 +79,18 @@ export interface Rollup {
   pages: v2.BookPage[];
   user: v2.UserAccount | null;
   ticket: v2.WithdrawTicket | null;
+  /** The latest fills of this market, newest first (the ring keeps consumed events until it wraps). */
+  fills: Fill[];
   fetchedAt: number;
+}
+/** `index` is the fill's own position in the ring's count; `sequence` belongs to the maker's order and repeats across partial fills. */
+export type Fill = ReturnType<typeof v2.decodeFillEvent> & { index: bigint };
+
+function recentFills(ring: Uint8Array): Fill[] {
+  const { tail } = v2.decodeFillRing(ring);
+  const fills: Fill[] = [];
+  for (let sequence = tail - 1n; sequence >= 0n && fills.length < 40; sequence -= 1n) fills.push({ ...v2.decodeFillEvent(ring, Number(sequence % BigInt(v2.RING_CAPACITY))), index: sequence });
+  return fills;
 }
 
 /** One request for everything the terminal draws: prices, the market, its book and the viewer's account. */
@@ -87,7 +98,7 @@ export async function fetchRollup(index: number, owner: string | null): Promise<
   const pageKeys: string[] = [];
   for (const side of [v2.BID, v2.ASK]) for (let p = 0; p < v2.BOOK_PAGES_PER_SIDE; p++) pageKeys.push(await v2.bookPagePda(index, side, p));
   const personal = owner ? [await v2.userPda(address(owner)), await v2.ticketPda(address(owner))] : [];
-  const [board, market, ...rest] = await accounts(er, [await v2.priceBoardPda(), await v2.marketPda(index), ...pageKeys, ...personal]);
+  const [board, market, ring, ...rest] = await accounts(er, [await v2.priceBoardPda(), await v2.marketPda(index), await v2.ringPda(index), ...pageKeys, ...personal]);
   const decodedBoard = tryDecode(board, v2.decodePriceBoard);
   const slots = new Map<number, v2.PriceSlot>();
   for (const m of V2_CONFIG.markets) if (decodedBoard) slots.set(m.index, decodedBoard.slots[m.index]);
@@ -99,6 +110,7 @@ export async function fetchRollup(index: number, owner: string | null): Promise<
     pages,
     user: owner ? tryDecode(user, v2.decodeUserAccount) : null,
     ticket: owner ? tryDecode(ticket, v2.decodeWithdrawTicket) : null,
+    fills: tryDecode(ring, recentFills) ?? [],
     fetchedAt: Date.now(),
   };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NO_MARKET, type BookPage, type PriceSlot, type Receipt, type UserAccount, type WithdrawTicket } from "@/clients/equinox-v2/src";
 import {
-  accountSummary, ASK, BID, bookSide, initialMarginBps, lotsFromShares, shortAddress, marketStatus, myOrders, orderProblem, positionViews, priceFromUsd, priceUsd, sharesOf, topOfBook,
+  accountSummary, ASK, BID, bookSide, candlesFromPoints, windowStats, initialMarginBps, lotsFromShares, shortAddress, marketStatus, myOrders, orderProblem, positionViews, priceFromUsd, priceUsd, sharesOf, topOfBook,
 } from "./model";
 
 const SCALE = 10_000; // one lot = 0.01 share; $76.84 per share = 768,400 atoms per lot
@@ -178,5 +178,26 @@ describe("edge cases the mutation run found untested", () => {
   it("carries the open order count of a position", () => {
     const views = positionViews(userWith(0n, [position({ base: 0n, entry: 0n, openOrders: 2 })]), new Map([[1, slot(770_000n)]]));
     expect(views[0].openOrders).toBe(2);
+  });
+});
+
+describe("index history", () => {
+  const points = [{ t: 60, price: 10 }, { t: 120, price: 12 }, { t: 150, price: 11 }, { t: 185, price: 9 }];
+  it("buckets samples into candles that open at the previous close", () => {
+    expect(candlesFromPoints(points, 60)).toEqual([
+      { t: 60, o: 10, h: 10, l: 10, c: 10 },
+      { t: 120, o: 10, h: 12, l: 10, c: 11 },
+      { t: 180, o: 11, h: 11, l: 9, c: 9 },
+    ]);
+    expect(candlesFromPoints(points, 300)).toEqual([{ t: 0, o: 10, h: 12, l: 9, c: 9 }]);
+    expect(candlesFromPoints([], 60)).toEqual([]);
+  });
+  it("reports the high, low and change of the trailing window, and the hours it covers", () => {
+    expect(windowStats(points)).toEqual({ high: 12, low: 9, change: -1, changePct: -10, hours: 1 });
+    // Only samples inside the window count: the last 70 s here.
+    expect(windowStats(points, 70)).toMatchObject({ high: 12, low: 9, change: -3 });
+    const day = [{ t: 0, price: 5 }, { t: 7_200, price: 6 }, { t: 90_000, price: 8 }];
+    expect(windowStats(day)).toEqual({ high: 8, low: 6, change: 2, changePct: (2 / 6) * 100, hours: 23 });
+    expect(windowStats([{ t: 1, price: 5 }])).toBeNull();
   });
 });

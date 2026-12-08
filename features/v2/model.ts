@@ -222,3 +222,41 @@ export const formatUsd = (value: number, digits = 2): string =>
 
 export const formatShares = (value: number): string =>
   value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+export interface IndexPoint { t: number; price: number }
+export interface Candle { t: number; o: number; h: number; l: number; c: number }
+
+/**
+ * OHLC candles from index samples. Each candle opens at the previous close, so a series with one
+ * sample a minute still draws bodies at the one-minute resolution instead of flat dashes.
+ */
+export function candlesFromPoints(points: readonly IndexPoint[], seconds: number): Candle[] {
+  const candles: Candle[] = [];
+  for (const point of points) {
+    const t = Math.floor(point.t / seconds) * seconds;
+    const last = candles[candles.length - 1];
+    if (last && last.t === t) {
+      last.h = Math.max(last.h, point.price);
+      last.l = Math.min(last.l, point.price);
+      last.c = point.price;
+    } else {
+      const open = last ? last.c : point.price;
+      candles.push({ t, o: open, h: Math.max(open, point.price), l: Math.min(open, point.price), c: point.price });
+    }
+  }
+  return candles;
+}
+
+/** High, low and change over the trailing day of samples, and how many hours they really cover. */
+export function windowStats(points: readonly IndexPoint[], seconds = 86_400) {
+  if (points.length < 2) return null;
+  const end = points[points.length - 1];
+  const window = points.filter((point) => point.t > end.t - seconds);
+  const first = window[0];
+  const prices = window.map((point) => point.price);
+  const change = end.price - first.price;
+  return {
+    high: Math.max(...prices), low: Math.min(...prices), change, changePct: first.price > 0 ? (change / first.price) * 100 : 0,
+    hours: Math.max(1, Math.round((end.t - first.t) / 3_600)),
+  };
+}

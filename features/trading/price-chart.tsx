@@ -11,11 +11,22 @@ type ChartType = "candles" | "line" | "area";
  * and a Depth tab drawn from the live book. Canvas rendering ported from
  * SlipStream's terminal chart. */
 export function PriceChart({ marketApiUrl, symbol, live, depth }: { marketApiUrl: string | undefined; symbol: string; live: { price: number; publishTime: number } | null; depth: { bids: BookLevel[]; asks: BookLevel[] } }) {
-  const [view, setView] = useState<"chart" | "depth">("chart");
   const [resolutionIndex, setResolutionIndex] = useState(1);
-  const resolution = RESOLUTIONS[resolutionIndex];
+  const { candles, error, loading } = useCandles(marketApiUrl, symbol, RESOLUTIONS[resolutionIndex], live);
+  return (
+    <ChartView symbol={symbol} source={priceSource(symbol)} candles={candles} error={error} loading={loading} resolutionIndex={resolutionIndex} onResolution={setResolutionIndex} depth={depth}
+      emptyHint={isReporterPriced(v3MarketFor(symbol)) ? "History builds from the on-chain reporter's posts." : `Equity.US.${symbol.replace("-PERP", "")}/USD · Pyth Pro`} />
+  );
+}
+
+/** The chart itself, for any candle source: v1's Pyth and reporter history, v2's index history. */
+export function ChartView({ symbol, source, emptyHint, candles, error, loading, resolutions = RESOLUTIONS, resolutionIndex, onResolution, depth }: {
+  symbol: string; source: string; emptyHint: string; candles: Candle[]; error: string | null; loading: boolean;
+  resolutions?: readonly Resolution[]; resolutionIndex: number; onResolution: (index: number) => void; depth: { bids: BookLevel[]; asks: BookLevel[] };
+}) {
+  const [view, setView] = useState<"chart" | "depth">("chart");
+  const resolution = resolutions[resolutionIndex];
   const [chartType, setChartType] = useState<ChartType>("candles");
-  const { candles, error, loading } = useCandles(marketApiUrl, symbol, resolution, live);
   const latest = candles.at(-1) ?? null;
   const change = candles.length >= 2 && candles[0].o > 0 ? ((candles.at(-1)!.c - candles[0].o) / candles[0].o) * 100 : null;
 
@@ -45,8 +56,8 @@ export function PriceChart({ marketApiUrl, symbol, live, depth }: { marketApiUrl
       ) : <>
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[var(--t-border)] px-3 py-1.5 sm:h-9 sm:flex-nowrap sm:py-0">
         <div role="group" aria-label="Candle interval" className="flex items-center gap-1">
-          {RESOLUTIONS.map((r, i) => (
-            <button key={r.label} type="button" aria-pressed={resolutionIndex === i} aria-label={`${r.label} candles`} onClick={() => setResolutionIndex(i)} className={`${CHIP} ${resolutionIndex === i ? CHIP_ON : CHIP_OFF}`}>{r.label}</button>
+          {resolutions.map((r, i) => (
+            <button key={r.label} type="button" aria-pressed={resolutionIndex === i} aria-label={`${r.label} candles`} onClick={() => onResolution(i)} className={`${CHIP} ${resolutionIndex === i ? CHIP_ON : CHIP_OFF}`}>{r.label}</button>
           ))}
         </div>
         <span aria-hidden className="h-4 w-px shrink-0 bg-[var(--t-border)]" />
@@ -58,7 +69,7 @@ export function PriceChart({ marketApiUrl, symbol, live, depth }: { marketApiUrl
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-[6px] text-[11px]">
-        <span className="text-[var(--t-text-2)]"><span className="font-semibold text-[var(--t-text)]">{symbol}</span> · {resolution.label} · {symbol.replace("-PERP", "")}/USD via {priceSource(symbol)}</span>
+        <span className="text-[var(--t-text-2)]"><span className="font-semibold text-[var(--t-text)]">{symbol}</span> · {resolution.label} · {symbol.replace("-PERP", "")}/USD via {source}</span>
         <span className="flex items-center gap-2 text-[var(--t-text-3)]">
           {(["o", "h", "l", "c"] as const).map((key) => (
             <span key={key}>{key.toUpperCase()} <span className="tnum text-[var(--t-text)]">{latest ? latest[key].toFixed(2) : "—"}</span></span>
@@ -72,7 +83,7 @@ export function PriceChart({ marketApiUrl, symbol, live, depth }: { marketApiUrl
         ) : (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-6 text-center">
             <span className="text-[12px] font-medium text-[var(--t-text)]">{loading ? "Loading price history…" : error ? "Couldn't load price history" : "No candles for this interval"}</span>
-            <span className="max-w-[42ch] text-[12px] leading-relaxed text-[var(--t-text-2)]">{error ? "The price-history feed didn't answer. It retries on its own; pick another interval if it stays empty." : isReporterPriced(v3MarketFor(symbol)) ? "History builds from the on-chain reporter's posts." : `Equity.US.${symbol.replace("-PERP", "")}/USD · Pyth Pro`}</span>
+            <span className="max-w-[42ch] text-[12px] leading-relaxed text-[var(--t-text-2)]">{error ? "The price-history feed didn't answer. It retries on its own; pick another interval if it stays empty." : emptyHint}</span>
           </div>
         )}
       </div>

@@ -38,14 +38,13 @@ async function expectLatestTransaction(page: Page, label: RegExp, status: "ok" |
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`/v2?e2eWallets=${WALLETS}`);
-  await expect(page.getByText("Index price", { exact: false }).first()).toBeVisible();
   // The book is read in the browser, so once it shows the page has hydrated and clicks are handled.
   await expect(page.getByTestId("book-ask").first()).toBeVisible({ timeout: 30_000 });
 });
 
 test("shows the live market and its book without a wallet", async ({ page }) => {
-  await page.getByRole("tab", { name: "Anthropic" }).click();
-  await expect(page.getByText(/^\$\d+\.\d\d$/).first()).toBeVisible({ timeout: 20_000 });
+  // Anthropic is the market the terminal opens on.
+  await expect(page.getByTestId("index-price")).toHaveText(/^\d+\.\d\d$/, { timeout: 20_000 });
   await expect(page.getByTestId("book-ask").first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("book-bid").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign in to trade" })).toBeVisible();
@@ -77,7 +76,6 @@ test("opens a trading account and deposits", async ({ page }) => {
 
 test("buys against the book, then closes the position", async ({ page }) => {
   await signIn(page);
-  await page.getByRole("tab", { name: "Anthropic" }).click();
   await page.getByRole("tab", { name: "Market" }).click();
   await page.getByLabel("Size").fill("0.1");
   await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
@@ -93,10 +91,9 @@ test("buys against the book, then closes the position", async ({ page }) => {
 
 test("rests a post-only bid and cancels it", async ({ page }) => {
   await signIn(page);
-  await page.getByRole("tab", { name: "Anthropic" }).click();
   await page.getByRole("tab", { name: "Post-only" }).click();
-  const price = Number((await page.getByLabel("Limit price").getAttribute("placeholder")) ?? "0");
-  await page.getByLabel("Limit price").fill((price * 0.9).toFixed(2));
+  const price = Number((await page.getByLabel("Limit price", { exact: true }).getAttribute("placeholder")) ?? "0");
+  await page.getByLabel("Limit price", { exact: true }).fill((price * 0.9).toFixed(2));
   await page.getByLabel("Size").fill("0.1");
   await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
   await expectLatestTransaction(page, /Buy 0.1 Anthropic/);
@@ -116,10 +113,9 @@ test("one-click trading places and cancels without asking the wallet", async ({ 
   await expect(page.getByTestId("session-control")).toContainText("One-click trading on until", { timeout: 30_000 });
   const before = await prompts();
 
-  await page.getByRole("tab", { name: "Anthropic" }).click();
   await page.getByRole("tab", { name: "Post-only" }).click();
-  const price = Number((await page.getByLabel("Limit price").getAttribute("placeholder")) ?? "0");
-  await page.getByLabel("Limit price").fill((price * 0.9).toFixed(2));
+  const price = Number((await page.getByLabel("Limit price", { exact: true }).getAttribute("placeholder")) ?? "0");
+  await page.getByLabel("Limit price", { exact: true }).fill((price * 0.9).toFixed(2));
   await page.getByLabel("Size").fill("0.1");
   await page.getByRole("button", { name: /^Buy Anthropic/ }).click();
   await expectLatestTransaction(page, /Buy 0.1 Anthropic/);

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Instruction } from "@solana/kit";
 import type { WalletBoundary } from "@/lib/execution-boundary";
 import { er, execute, fetchBase, fetchRollup, l1, type Base, type Rollup } from "./chain";
+import { V2_CONFIG } from "./config";
+import type { IndexPoint } from "./model";
 
 /**
  * Calls `read` now and every `intervalMs`. A change of `key` drops the old value; `refresh`
@@ -56,6 +58,8 @@ export interface LogEntry {
   label: string;
   layer: "L1" | "Rollup";
   status: "pending" | "ok" | "failed";
+  /** When the entry last changed, in ms. */
+  at: number;
   ms?: number;
   signature?: string;
   error?: string;
@@ -75,17 +79,17 @@ export function useActions(wallet: SigningWallet, afterwards: () => void) {
       const id = (next.current += 1);
       const update = (patch: Partial<LogEntry>) => setLog((entries) => entries.map((e) => (e.id === id ? { ...e, ...patch } : e)));
       if (!signer.address) {
-        setLog((entries) => [{ id, label, layer, status: "failed" as const, error: "The wallet is not ready to sign yet. Finish signing in and try again." }, ...entries].slice(0, 30));
+        setLog((entries) => [{ id, label, layer, status: "failed" as const, at: Date.now(), error: "The wallet is not ready to sign yet. Finish signing in and try again." }, ...entries].slice(0, 30));
         return false;
       }
-      setLog((entries) => [{ id, label, layer, status: "pending" as const }, ...entries].slice(0, 30));
+      setLog((entries) => [{ id, label, layer, status: "pending" as const, at: Date.now() }, ...entries].slice(0, 30));
       setBusy(true);
       try {
         const done = await execute(layer === "L1" ? l1 : er, { address: signer.address, signTransaction: signer.signTransaction }, await build());
-        update({ status: "ok", ...done });
+        update({ status: "ok", at: Date.now(), ...done });
         return true;
       } catch (e) {
-        update({ status: "failed", error: e instanceof Error ? e.message : String(e), signature: (e as { signature?: string }).signature });
+        update({ status: "failed", at: Date.now(), error: e instanceof Error ? e.message : String(e), signature: (e as { signature?: string }).signature });
         return false;
       } finally {
         setBusy(false);
@@ -96,4 +100,30 @@ export function useActions(wallet: SigningWallet, afterwards: () => void) {
   );
 
   return { log, busy, run };
+}
+
+const NO_POINTS: IndexPoint[] = [];
+
+/** The index service's history for a market (one sample a minute), refreshed every minute. */
+export function useIndexHistory(symbol: string) {
+  const [state, setState] = useState<{ symbol: string; points: IndexPoint[]; error: string | null } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const response = await fetch(`${V2_CONFIG.indexUrl}/v1/index/${symbol}/history`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const body = await response.json() as { points?: IndexPoint[] };
+        if (alive) setState({ symbol, points: (body.points ?? []).filter((point) => point.price > 0), error: null });
+      } catch (reason) {
+        // A failed refresh keeps the series already shown for this market.
+        if (alive) setState((previous) => ({ symbol, points: previous?.symbol === symbol ? previous.points : NO_POINTS, error: reason instanceof Error ? reason.message : String(reason) }));
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 60_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [symbol]);
+  const current = state?.symbol === symbol ? state : null;
+  return { points: current?.points ?? NO_POINTS, error: current?.error ?? null, loading: !current };
 }
