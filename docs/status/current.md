@@ -6,6 +6,17 @@ git (`git log -- docs/status`).
 
 ## Live on devnet
 
+- **2026-12-08: v2 is live.** A second program,
+  `CyMyBKkjLAxMQ83keByHf1K8WFWf8DvR2qLmFKCjuyNZ`, runs one vault with
+  cross-margin accounts and a rollup-only book for four markets (OpenAI,
+  Anthropic, SpaceX, Tesla, priced by the Equinox Index). The terminal is
+  [`/v2`](https://equinox.ansht.workers.dev/v2); `equinox-keeper-v2` and
+  `equinox-quote-bot-v2` run on the market-maker VM. A new wallet goes from
+  the faucet to a withdrawal paid on Solana in 22.7 s
+  (`scripts/e2e/v2.mts`, run against production). Design, measured cost and
+  the runbook: [`docs/v2`](../v2/runbook.md). Everything below describes v1,
+  which is unchanged.
+
 - **2026-11-26 recovery.** The market-maker host died, taking the keeper key
   `7JuUhGG…` with it. The service runs on a new Azure host in
   `southeastasia` behind `api.ansht.in`. The market authority named a new

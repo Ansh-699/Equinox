@@ -15,6 +15,7 @@ it record prior findings; its top dated summary takes precedence.
 | Operational guides | `devnet-configuration.md`, `pyth-ops.md`, `accessibility.md` |
 | Compatibility notes | `sbpf-compatibility.md` |
 | Historical integration notes | `magicblock.md` |
+| The v2 exchange (one vault, cross margin, live at `/v2`) | `v2/architecture.md`, `v2/cost.md` (measured), `v2/runbook.md` (deploy, production, upkeep) |
 | Live status | `status/current.md` (and `status/devnet-e2e-lifecycle-20260923.json`, read by the demo config) |
 
 When a historical document conflicts with `status/current.md`, the status
