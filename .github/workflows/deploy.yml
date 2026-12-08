@@ -27,6 +27,9 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       NEXT_PUBLIC_PRIVY_APP_ID: ${{ secrets.NEXT_PUBLIC_PRIVY_APP_ID }}
+      # /v2 trades on the public site and offers the market API's v2 faucet (docs/v2/runbook.md).
+      NEXT_PUBLIC_EQV2_WRITES: "true"
+      NEXT_PUBLIC_EQV2_FAUCET: "true"
     steps:
       - name: Check deploy secrets
         id: gate
