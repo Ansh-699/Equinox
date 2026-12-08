@@ -165,3 +165,18 @@ describe("small helpers", () => {
     expect(shortAddress("BVX6PY3KWr9W3tdfjFbagugwt5gpSZVTJeWK3zvLsWGg")).toBe("BVX6…sWGg");
   });
 });
+
+describe("edge cases the mutation run found untested", () => {
+  it("rejects a size that is not a number", () => {
+    expect(lotsFromShares(Number.NaN, SCALE, 1n)).toBeNull();
+    expect(lotsFromShares(Number.POSITIVE_INFINITY, SCALE, 1n)).toBeNull();
+  });
+  it("lists my orders oldest first across both sides", () => {
+    const pages = [page(BID, 3, [order(760_000n, 5n, alice, 9n)]), page(ASK, 3, [order(770_000n, 5n, alice, 4n)])];
+    expect(myOrders(pages, 3, alice).map((o) => [o.sequence, o.side])).toEqual([[4n, ASK], [9n, BID]]);
+  });
+  it("carries the open order count of a position", () => {
+    const views = positionViews(userWith(0n, [position({ base: 0n, entry: 0n, openOrders: 2 })]), new Map([[1, slot(770_000n)]]));
+    expect(views[0].openOrders).toBe(2);
+  });
+});
