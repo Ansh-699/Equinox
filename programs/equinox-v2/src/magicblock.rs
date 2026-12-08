@@ -206,17 +206,22 @@ pub fn delegate(
         core::slice::from_ref(account_signer),
     )?;
 
+    // Close the buffer: empty it, hand it to the system program, and send its
+    // lamports back with a System transfer signed by its own seeds. Crediting
+    // the payer by writing its lamports field (what v1 does) makes the runtime
+    // reject the instruction as unbalanced once the CPIs above have run.
+    let refund = tail.buffer.lamports();
     let mut buffer = tail.buffer.clone();
-    let refund = buffer.lamports();
-    buffer.set_lamports(0);
-    let mut payer = payer.clone();
-    payer.set_lamports(
-        payer
-            .lamports()
-            .checked_add(refund)
-            .ok_or(Error::ArithmeticOverflow)?,
-    );
-    Ok(())
+    // SAFETY: nothing borrows the buffer's data; shrinking `data_len` to zero
+    // is how a program deallocates an account it owns.
+    unsafe { (*buffer.account_mut_ptr()).data_len = 0 };
+    unsafe { buffer.assign(&pinocchio_system::ID) };
+    pinocchio_system::instructions::Transfer {
+        from: tail.buffer,
+        to: payer,
+        lamports: refund,
+    }
+    .invoke_signed(&[Signer::from(&buffer_seeds)])
 }
 
 pub fn fee_vault_address(validator: &[u8; 32]) -> Address {
