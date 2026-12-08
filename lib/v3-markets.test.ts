@@ -17,9 +17,9 @@ describe("price source", () => {
     expect(indexDashboardUrl(market({ kind: "prestocks", token: "OPENAI", feedId: 2 }), "https://api.example")).toBeNull();
   });
 
-  it("lists SPACEX-PERP priced by the index, after OPENAI as the market API indexes it", () => {
-    const spacex = V3_MARKETS.find((m) => m.symbol === "SPACEX-PERP");
-    expect(spacex?.oracle).toMatchObject({ kind: "index", symbol: "SPACEX" });
-    expect(V3_MARKETS.map((m) => m.symbol).indexOf("SPACEX-PERP")).toBe(2);
+  it("keeps SPACEX-PERP out of the v1 list until it is relisted", () => {
+    // Its keeper and reporter key was lost, so its price is frozen; revert this commit after
+    // scripts/relist-market.sh SPACEX --execute to list it again (priced by the Equinox Index).
+    expect(V3_MARKETS.map((m) => m.symbol)).toEqual(["TSLA-PERP", "OPENAI-PERP", "ANTHROPIC-PERP"]);
   });
 });

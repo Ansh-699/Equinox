@@ -23,7 +23,9 @@ git (`git log -- docs/status`).
   bounded reporter). Every market must also be registered with the market
   API (`scripts/preipo-market.sh` does it); otherwise the terminal cannot
   locate its book.
-- **SPACEX-PERP is back in the config** (Dec 2026), priced by the Equinox
+- **SPACEX-PERP is hidden from the v1 list** (Dec 8 2026) until its relist:
+  revert the commit that removed its block from `config/equinox-deployment.json`,
+  then it is priced by the Equinox
   Index (`services/index`, six issuers' SpaceX tokens on CoinGecko) through
   the reporter's `index` source. Its 27 accounts still exist and are
   delegated, and its core holds about 0.75 SOL in the rollup, but its keeper
